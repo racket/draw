@@ -14,6 +14,7 @@
          "draw/private/bitmap.rkt"
          "draw/private/dc-path.rkt"
          "draw/private/dc-intf.rkt"
+         "draw/private/font-file.rkt"
          "draw/private/bitmap-dc.rkt"
          "draw/private/record-dc.rkt"
          "draw/private/post-script-dc.rkt"
@@ -35,6 +36,8 @@
          ps-setup% current-ps-setup
          get-face-list
          get-family-builtin-face
+         (contract-out
+          [add-font-file! (path-string? . -> . void?)])
          gl-context<%>
          get-current-gl-context
          (contract-out

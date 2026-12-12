@@ -70,4 +70,5 @@
                          (build-path (find-system-path 'addon-dir) "font-cache"))
       (FcSetConfigDir (build-path share-dir "fonts")))))
 
-(provide (protect-out cairo-lib))
+(provide (protect-out cairo-lib
+                      fontconfig-lib))

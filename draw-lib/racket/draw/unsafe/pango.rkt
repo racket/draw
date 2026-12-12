@@ -128,6 +128,14 @@
 (define-pangocairo pango_cairo_font_map_get_resolution (_pfun PangoFontMap -> _double)
   #:fail (lambda () (lambda (fm) 96.0)))
 
+;; Pango 1.56 and up, and not implemented by the CoreText font map;
+;; the result is #f if the file could not be loaded as a font
+(define-pango pango_font_map_add_font_file
+  (_pfun PangoFontMap _path (_pointer = #f) -> _bool)
+  #:fail (lambda () #f))
+
+(define-pangocairo pango_cairo_font_map_set_default (_pfun PangoFontMap -> _void))
+
 ;; A hook added by our patch (for Mac OS only):
 (define-pangocairo pango_core_text_add_family_for_font_descriptors
   (_pfun PangoFontMap _string _int (_vector i _pointer) -> _void)

@@ -22,7 +22,8 @@
          "point.rkt"
          "transform.rkt"
          "local.rkt"
-         "emoji.rkt")
+         "emoji.rkt"
+         "font-file.rkt")
 
 (provide dc-mixin
          dc-backend<%>
@@ -266,6 +267,9 @@
     (when e
       (font-map-init-hook e))))
 
+;; Font maps are discarded when a font file is added; see "font-file.rkt"
+(define font-maps-generation 0)
+
 (define UNALIGNED-INDEX 4)
 (define multi-font-map-boundary
   (case (system-type)
@@ -339,6 +343,7 @@
     ;; pango contexts, one per smoothing kind:
     (define contexts (make-vector (vector-length font-maps) #f))
     (define desc-layoutss (make-vector (vector-length font-maps) #f))
+    (define seen-font-generation font-maps-generation)
 
     (define pen (send the-pen-list find-or-create-pen "black" 1 'solid))
     (define brush (send the-brush-list find-or-create-brush "white" 'solid))
@@ -1386,6 +1391,22 @@
     (define size-cache (make-weak-hasheq))
     (define effective-scale-font-cached? #t)
 
+    ;; Discards font maps and everything that was computed with them
+    ;; if a font file has been added
+    (define/private (check-font-generation)
+      (unless (eqv? (font-file-generation) seen-font-generation)
+        (start-atomic)
+        (let ([gen (font-file-generation)])
+          (unless (eqv? gen font-maps-generation)
+            (for ([i (in-range (vector-length font-maps))])
+              (vector-set! font-maps i #f))
+            (set! font-maps-generation gen))
+          (set! contexts (make-vector (vector-length font-maps) #f))
+          (set! desc-layoutss (make-vector (vector-length font-maps) #f))
+          (set! size-cache (make-weak-hasheq))
+          (set! seen-font-generation gen))
+        (end-atomic)))
+
     (define/private (get-size-cache desc)
       (or (hash-ref size-cache desc #f)
           (let ([h (make-hasheq)])
@@ -1406,6 +1427,7 @@
                                  [any? [combine-mode #f]]
                                  [exact-nonnegative-integer? [offset 0]])
       (check-ok 'get-text-extent)
+      (check-font-generation)
       (let ([use-font (or use-font font)]
             [combine-mode (if (and (eq? combine-mode 'grapheme)
                                    (= (string-length s) (string-grapheme-count s)))
@@ -1454,6 +1476,7 @@
            [(unaligned) UNALIGNED-INDEX])))
 
     (define/private (get-context cr smoothing-index font xform)
+      (check-font-generation)
       (or (let ([c (vector-ref contexts smoothing-index)])
             (and c
                  (begin
@@ -1481,7 +1504,9 @@
 		 (vector-ref fmv 0))
 	    (let* ([fm (hash-ref (vector-ref fmv 2) xform #f)]
 		   [new-fm (or fm
-			       (pango_cairo_font_map_new))])
+			       (let ([fm (pango_cairo_font_map_new)])
+				 (install-font-files! fm)
+				 fm))])
 	      (vector-set! fmv 0 new-fm)
 	      (vector-set! fmv 1 xform)
 	      (unless fm
@@ -1500,6 +1525,7 @@
 	 [else
 	  (define fm (pango_cairo_font_map_new))
           (font-map-init-hook fm)
+          (install-font-files! fm)
 	  (vector-set! font-maps smoothing-index fm)
 	  fm])]))
 
@@ -2162,6 +2188,7 @@
         tmp-bm))
 
     (def/public (glyph-exists? [char? c])
+      (check-font-generation)
       (and
        (not (eqv? c #\uFFFF))
        (not (eqv? c #\uFFFE))
