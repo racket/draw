@@ -9,7 +9,8 @@
          "font-dir.rkt"
          "local.rkt"
          "xp.rkt"
-         "lock.rkt")
+         "lock.rkt"
+         "font-file.rkt")
 
 (provide font%
          font-list% the-font-list current-font-list
@@ -63,8 +64,14 @@
 
 (define substitute-fonts? (memq (system-type) '(macosx windows)))
 (define substitute-mapping (make-hasheq))
+(define substitute-generation 0) ; see "font-file.rkt"
 
 (define (install-alternate-face ch layout font desc attrs context)
+  ;; an added font file might supply a character that was not found before
+  (let ([gen (font-file-generation)])
+    (unless (eqv? gen substitute-generation)
+      (set! substitute-generation gen)
+      (hash-clear! substitute-mapping)))
   (or
    (for/or ([face (in-list 
                    (let ([v (hash-ref substitute-mapping (char->integer ch) #f)])
@@ -378,6 +385,8 @@
 (define (get-face-list [mode 'all] #:all-variants? [all-variants? #f])
   (unless (or (eq? mode 'all) (eq? mode 'mono))
     (raise-type-error get-face-list "'all or 'mono" mode))
+  ;; make sure the default font map has the fonts from added files:
+  (font-file-generation)
   (sort
    (apply
     append
