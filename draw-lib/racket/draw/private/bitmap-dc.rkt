@@ -2,7 +2,7 @@
 (require racket/class
          ffi/unsafe/atomic
          "syntax.rkt"
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
          "color.rkt"
          "bitmap.rkt"
 	 "dc.rkt"
@@ -48,8 +48,8 @@
         (set! c #f))
       (set! bm v)
       (when (and bm (send bm ok?))
-        (set! c (cairo_create (send bm get-cairo-target-surface)))
-        (set! b&w? (not (send bm is-color?)))))
+        (set! b&w? (not (send bm is-color?)))
+        (set! c (create-bitmap-cr (send bm get-draw-target-surface)))))
 
     (define/public (internal-set-bitmap v [direct? #f])
       (if direct?
@@ -69,7 +69,9 @@
             (values 1 1))))
 
     (define/override (get-cr) c)
-    (define/override (release-cr cr) (when bm (send bm drop-alpha-s)))
+    (define/override (release-cr cr)
+      (cr-drawing-done cr)
+      (when bm (send bm drop-alpha-s)))
 
     (define/override (end-cr) (void))
 

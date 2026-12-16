@@ -3,7 +3,7 @@
 (require "syntax.rkt"
          racket/math
          racket/class
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
          "fmod.rkt"
          "point.rkt"
          "transform.rkt"

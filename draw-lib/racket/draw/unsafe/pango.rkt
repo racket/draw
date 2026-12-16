@@ -153,6 +153,10 @@
     (pango_context_set_font_map c fm)
     c))
 (define-pangocairo pango_cairo_update_context (_pfun _cairo_t PangoContext -> _void))
+;; pango_context_set_round_glyph_positions() is in 1.44 and later; earlier versions
+;; do not round positions in unhinted text, so ignoring the request is ok for them
+(define-pango pango_context_set_round_glyph_positions (_pfun PangoContext _bool -> _void)
+  #:fail (lambda () (lambda (ctx round?) (void))))
 
 ;; The convenince function pango_cairo_create_context() is in 1.22 and later
 (provide pango_cairo_create_context)

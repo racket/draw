@@ -1,7 +1,7 @@
 #lang racket/base
 (require racket/class
          "syntax.rkt"
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
          "dc.rkt"
          "local.rkt"
          "page-dc.rkt"
@@ -38,15 +38,20 @@
       (if (output-port? init-output)
           init-output
           (open-output-file init-output #:exists exists)))
+;; When Skia is used, it generates the SVG output, which is written to the port when the
+    ;; document ends
+    (define skia-c (create-document-cr 'svg width height))
     (define-values (s writer)
-      (let-values ([(writer proc) (make-port-writer port)])
-        (values (cairo_svg_surface_create_for_stream 
-                 proc
-                 width
-                 height)
-                writer)))
+      (if skia-c
+          (values #f #f)
+          (let-values ([(writer proc) (make-port-writer port)])
+            (values (cairo_svg_surface_create_for_stream 
+                     proc
+                     width
+                     height)
+                    writer))))
 
-    (define c (and s (cairo_create s)))    
+    (define c (or skia-c (and s (cairo_create s))))
     (when s (cairo_surface_destroy s))
 
     (define/override (ok?) (and c #t))
@@ -57,11 +62,17 @@
       (values width height))
 
     (define/override (end-cr)
-      (cairo_surface_finish s)
-      (cairo_destroy c)
+      (cond
+        [skia-c
+         (define bstr (finish-document-cr c))
+         (cairo_destroy c)
+         (write-bytes bstr port)]
+        [else
+         (cairo_surface_finish s)
+         (cairo_destroy c)
+         (port-writer-wait writer)])
       (set! c #f)
       (set! s #f)
-      (port-writer-wait writer)
       (set! writer #f)
       (when close-port?
         (close-output-port port))
@@ -77,6 +88,11 @@
 
     (define/override (can-combine-text? sz)
       #t)
+
+    ;; Skia's SVG output cannot express the compositing that a mask needs, so racket/draw
+    ;; merges a mask into the bitmap before drawing
+    (define/override (can-mask-bitmap?)
+      (not skia-c))
 
     (define/public (multiple-pages-ok?) #t)
 
