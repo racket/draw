@@ -35,7 +35,15 @@
 (define attrs-cache (make-ephemeron-hash))
 (struct attrs-key (underlined? feature-settings) #:transparent)
 
-(define (make-pango-attrs key #:no-fallback? [no-fallback? (eq? 'macosx (system-type))])
+;; On Mac OS, Pango's own font fallback is disabled for older Pango libraries, which choose
+;; some symbol glyphs poorly, so that racket/draw's substitution is used instead. The older
+;; libraries are the ones used on 32-bit platforms. Pango's fallback is better when it works,
+;; because racket/draw's substitution lays out pieces of a string separately, which breaks
+;; bidirectional text, combining marks, and joining scripts.
+(define mac-no-fallback? (and (eq? 'macosx (system-type))
+                              (eqv? 32 (system-type 'word))))
+
+(define (make-pango-attrs key #:no-fallback? [no-fallback? mac-no-fallback?])
   (define l (pango_attr_list_new))
   (when no-fallback?
     (pango_attr_list_insert l (pango_attr_fallback_new #f)))
