@@ -10,10 +10,10 @@
 ;;
 ;; The modules in this directory call Skia's C API directly, instead of using the Racket
 ;; binding in the "skia-core-lib" package, because the binding's checking and lifetime layers
-;; cost much more than a direct foreign call. From "skia-core-lib", the backend uses only the
-;; native-library loader, and only when the backend is instantiated, so "draw-lib" does not
-;; depend on "skia-core-lib". Instantiating this module fails if "skia-core-lib" is not
-;; installed, and racket/draw then uses Cairo.
+;; cost much more than a direct foreign call. From "skia-core-lib", the backend uses the
+;; `skia/unsafe/native`, `skia/unsafe/harfbuzz`, and `skia/bidi` modules, and only when the
+;; backend is instantiated, so "draw-lib" does not depend on "skia-core-lib". Instantiating this
+;; module fails if "skia-core-lib" is not installed, and racket/draw then uses Cairo.
 
 (require racket/runtime-path
          (for-syntax racket/base)
@@ -29,10 +29,10 @@
       '()
       (append
        (list `(module racket/draw/private/skia/harfbuzz ,(#%variable-reference)))
-       (if (collection-file-path "native-loader.rkt" "skia" "private" #:fail (lambda (msg) #f))
-           (list `(module skia/private/native-loader ,(#%variable-reference))
-                 `(module skia/private/harfbuzz-native ,(#%variable-reference))
-                 `(module skia/private/bidi ,(#%variable-reference)))
+       (if (collection-file-path "native.rkt" "skia" "unsafe" #:fail (lambda (msg) #f))
+           (list `(module skia/unsafe/native ,(#%variable-reference))
+                 `(module skia/unsafe/harfbuzz ,(#%variable-reference))
+                 `(module skia/bidi ,(#%variable-reference)))
            '()))))
 
 (provide racket-draw-backend)

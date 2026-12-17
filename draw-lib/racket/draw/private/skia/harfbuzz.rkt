@@ -8,48 +8,33 @@
 ;; Skia typeface from the typeface's font data, and shaping results are in font units scaled
 ;; to a requested size.
 ;;
-;; Like the Skia library, the HarfBuzz library is located by the "skia-core-lib" package's
-;; loader, accessed dynamically. This module is itself loaded on demand by "text.rkt", so
-;; character-by-character text works without HarfBuzz.
+;; The HarfBuzz entry points come from the `skia/unsafe/harfbuzz` module of the "skia-core-lib"
+;; package, accessed dynamically like `skia/unsafe/native` (see "native.rkt"). This module is
+;; itself loaded on demand by "text.rkt", so character-by-character text works without HarfBuzz.
 
 (require ffi/unsafe
          racket/flonum
          "native.rkt")
 
-(provide shape-run)
+(provide shape-run
+         char-script)
 
-(define hb-lib
-  (ffi-lib ((dynamic-require 'skia/private/harfbuzz-native 'harfbuzz-native-library-path))))
+(define-syntax-rule (define-hb name ...)
+  (begin (define name (dynamic-require 'skia/unsafe/harfbuzz 'name)) ...))
 
-(define-syntax-rule (define-hb name type)
-  (define name (get-ffi-obj 'name hb-lib type)))
+(define-hb
+  hb_blob_create hb_blob_destroy hb_face_create hb_face_destroy hb_face_get_upem
+  hb_font_create hb_font_set_scale hb_ot_font_set_funcs
+  hb_buffer_create hb_buffer_reset hb_buffer_add_utf32 hb_buffer_set_direction
+  hb_buffer_set_script hb_unicode_funcs_get_default hb_unicode_script
+  hb_buffer_guess_segment_properties hb_buffer_get_length hb_buffer_get_glyph_infos
+  hb_buffer_get_glyph_positions hb_feature_from_string hb_shape
+  _hb-glyph-info _hb-glyph-position _hb-feature
+  hb-memory-mode-duplicate hb-direction-ltr hb-direction-rtl)
 
-(define-hb hb_blob_create (_fun _pointer _uint _int _pointer _pointer -> _pointer))
-(define-hb hb_blob_destroy (_fun _pointer -> _void))
-(define-hb hb_face_create (_fun _pointer _uint -> _pointer))
-(define-hb hb_face_destroy (_fun _pointer -> _void))
-(define-hb hb_face_get_upem (_fun _pointer -> _uint))
-(define-hb hb_font_create (_fun _pointer -> _pointer))
-(define-hb hb_font_set_scale (_fun _pointer _int _int -> _void))
-(define-hb hb_ot_font_set_funcs (_fun _pointer -> _void))
-(define-hb hb_buffer_create (_fun -> _pointer))
-(define-hb hb_buffer_reset (_fun _pointer -> _void))
-(define-hb hb_buffer_add_utf32 (_fun _pointer _pointer _int _uint _int -> _void))
-(define-hb hb_buffer_set_direction (_fun _pointer _int -> _void))
-(define-hb hb_buffer_guess_segment_properties (_fun _pointer -> _void))
-(define-hb hb_buffer_get_length (_fun _pointer -> _uint))
-(define-hb hb_buffer_get_glyph_infos (_fun _pointer _pointer -> _pointer))
-(define-hb hb_buffer_get_glyph_positions (_fun _pointer _pointer -> _pointer))
-(define-hb hb_feature_from_string (_fun _bytes _int _pointer -> _bool))
-(define-hb hb_shape (_fun _pointer _pointer _pointer _uint -> _void))
-
-(define HB_MEMORY_MODE_DUPLICATE 0)
-(define HB_DIRECTION_LTR 4)
-(define HB_DIRECTION_RTL 5)
-
-(define GLYPH-INFO-SIZE 20)     ; hb_glyph_info_t
-(define GLYPH-POSITION-SIZE 20) ; hb_glyph_position_t
-(define FEATURE-SIZE 16)        ; hb_feature_t
+(define GLYPH-INFO-SIZE (ctype-sizeof _hb-glyph-info))
+(define GLYPH-POSITION-SIZE (ctype-sizeof _hb-glyph-position))
+(define FEATURE-SIZE (ctype-sizeof _hb-feature))
 
 ;; One buffer is enough, since shaping is atomic with respect to Racket threads
 (define buffer (hb_buffer_create))
@@ -69,7 +54,7 @@
 (define (typeface-key tf)
   (define name-s (sk_typeface_get_family_name tf))
   (begin0
-    (list (sk_string_get_c_str name-s)
+    (list (sk-string-text name-s)
           (sk_typeface_get_font_weight tf)
           (sk_typeface_get_font_slant tf))
     (sk_string_destructor name-s)))
@@ -98,7 +83,7 @@
        [(or (zero? n) (not (= got n))) (free data) #f]
        [else
         ;; HarfBuzz copies the data
-        (define blob (hb_blob_create data n HB_MEMORY_MODE_DUPLICATE #f #f))
+        (define blob (hb_blob_create data n hb-memory-mode-duplicate #f #f))
         (free data)
         (define face (hb_face_create blob (ptr-ref index _int)))
         (hb_blob_destroy blob)
@@ -113,7 +98,9 @@
 ;;; Features
 ;;;
 
-;; Converts a font% feature-settings hash to a HarfBuzz feature array, cached by hash
+;; Converts a font% feature-settings hash to a HarfBuzz feature array, cached by hash. An array
+;; is non-moving memory managed by the garbage collector, so it is released along with its cache
+;; entry.
 (define features-cache (make-weak-hasheq))
 
 (define (features->array features)
@@ -122,7 +109,7 @@
       (let ([v (hash-ref! features-cache features
                           (lambda ()
                             (define n (hash-count features))
-                            (define a (malloc (* n FEATURE-SIZE) 'raw))
+                            (define a (malloc (* n FEATURE-SIZE) 'atomic-interior))
                             (define count
                               (for/fold ([i 0]) ([(tag val) (in-hash features)])
                                 (define s (string->bytes/utf-8 (format "~a=~a" tag val)))
@@ -134,15 +121,35 @@
         (values (car v) (cdr v)))))
 
 ;;;
+;;; Scripts
+;;;
+
+(define unicode-funcs (hb_unicode_funcs_get_default))
+
+(define (script-tag str)
+  (for/fold ([t 0]) ([ch (in-string str)]) (+ (* t 256) (char->integer ch))))
+
+;; Scripts that take on the script of surrounding text
+(define common-scripts (list (script-tag "Zyyy")    ; common
+                             (script-tag "Zinh")    ; inherited
+                             (script-tag "Zzzz")))  ; unknown
+
+;; Returns the HarfBuzz script of `ch`, or #f if it has a common, inherited, or unknown script
+(define (char-script ch)
+  (define script (hb_unicode_script unicode-funcs (char->integer ch)))
+  (and (not (memv script common-scripts)) script))
+
+;;;
 ;;; Shaping
 ;;;
 
-;; Shapes `s` from `start` to `end` in `font` with the given direction (#f to guess), and
+;; Shapes `s` from `start` to `end` in `font` with the given direction ('guess to guess) and
+;; script (#f to guess), and
 ;; returns a vector of glyph IDs, a vector of x positions (flonums, from 0), a vector of y
 ;; offsets, a vector of cluster indices (relative to `start`), and the total advance; returns
 ;; #f if the font cannot be shaped. When `round?`, each advance is rounded, as for hinted
 ;; text.
-(define (shape-run font size s start end rtl? features round?)
+(define (shape-run font size s start end rtl? script features round?)
   (define hf (font->hbfont font))
   (and
    hf
@@ -153,9 +160,10 @@
        (ptr-set! cps _uint32 i (char->integer (string-ref s (+ start i)))))
      (hb_buffer_reset buffer)
      (hb_buffer_add_utf32 buffer cps n 0 n)
+     (when script (hb_buffer_set_script buffer script))
      (hb_buffer_guess_segment_properties buffer)
      (unless (eq? rtl? 'guess)
-       (hb_buffer_set_direction buffer (if rtl? HB_DIRECTION_RTL HB_DIRECTION_LTR)))
+       (hb_buffer_set_direction buffer (if rtl? hb-direction-rtl hb-direction-ltr)))
      (define-values (feature-array feature-count) (features->array features))
      (hb_shape (hbfont-font hf) buffer feature-array feature-count)
      (define count (hb_buffer_get_length buffer))

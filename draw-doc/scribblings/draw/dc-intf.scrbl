@@ -419,8 +419,9 @@ Draws a text string at a specified point, using the current text font,
  around this point.
 
 The @racket[text] string is drawn starting from the @racket[offset]
- character, and continuing until the end of @racket[text] or the first
- null character.
+ character and continuing until the end of @racket[text]. When
+ @racket[combine-mode] is a true value other than @racket['grapheme],
+ drawing instead stops at the first null character, if any.
 
 If @racket[combine-mode] is @racket[#f], then the result is the same
  as if each character is drawn separately, and Unicode control
@@ -750,9 +751,11 @@ set-text-background].
 
 
 Returns the size of @racket[str] as it would be drawn in the drawing
- context, starting from the @racket[offset] character of @racket[str],
- and continuing until the end of @racket[str] or the first null
- character.  The @racket[font] argument specifies the font to use in
+ context, starting from the @racket[offset] character of @racket[str]
+ and continuing until the end of @racket[str]---or, when
+ @racket[combine-mode] is a true value other than @racket['grapheme],
+ until the first null character, if any, as for @method[dc<%>
+ draw-text].  The @racket[font] argument specifies the font to use in
  measuring the text; if it is @racket[#f], the current font of the
  drawing area is used. (See also @method[dc<%> set-font].)
 

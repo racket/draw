@@ -74,7 +74,7 @@
 (define (typeface-family-name tf)
   (define name-s (sk_typeface_get_family_name tf))
   (begin0
-    (sk_string_get_c_str name-s)
+    (sk-string-text name-s)
     (sk_string_destructor name-s)))
 
 ;; Called before using a font: when a font file has been added, discards cached fonts and
@@ -143,14 +143,14 @@
   (sk_font_set_subpixel f (not aligned?))
   (sk_font_set_linear_metrics f (not aligned?))
   (sk_font_set_baseline_snap f aligned?)
-  (sk_font_set_hinting f (if aligned? HINTING-SLIGHT HINTING-NONE)))
+  (sk_font_set_hinting f (if aligned? SK-HINTING-SLIGHT SK-HINTING-NONE)))
 
 (define (make-skfont desc edging aligned? features)
   (define weight (font-desc-weight desc))
   (define slant (case (font-desc-style desc)
-                  [(italic) FONT-SLANT-ITALIC]
-                  [(oblique) FONT-SLANT-OBLIQUE]
-                  [else FONT-SLANT-UPRIGHT]))
+                  [(italic) SK-FONT-SLANT-ITALIC]
+                  [(oblique) SK-FONT-SLANT-OBLIQUE]
+                  [else SK-FONT-SLANT-UPRIGHT]))
   (define style (sk_fontstyle_new weight (font-desc-stretch desc) slant))
   ;; `owned?` indicates whether we own a reference to `tf`
   (define-values (tf family owned?)
@@ -170,19 +170,42 @@
   (when owned? (sk_typeface_unref tf))
   (configure-font! font edging aligned?)
   (sk_font_get_metrics font scratch-metrics)
-  (define (metric off) (ptr-ref scratch-metrics _float 'abs off))
-  (define flags (ptr-ref scratch-metrics _uint32 0))
+  (define metrics (ptr-ref scratch-metrics _sk-font-metrics))
+  (define flags (sk-font-metrics-flags metrics))
+  (define avg-char-width (sk-font-metrics-avg-char-width metrics))
+  (define underline-position (sk-font-metrics-underline-position metrics))
+  (define underline-thickness (sk-font-metrics-underline-thickness metrics))
   (define-values (ascent descent height) (font-vertical-metrics font aligned?))
-  (skfont font features family style size
-          ascent descent height
-          (metric FM-AVG-CHAR-WIDTH)
-          (if (bitwise-bit-set? flags 1) (metric FM-UNDERLINE-POSITION) (fl/ descent 2.0))
-          (if (bitwise-bit-set? flags 0) (metric FM-UNDERLINE-THICKNESS) (flmax 1.0 (fl/ size 14.0)))
-          aligned?
-          edging
-          (make-hasheqv)
-          (make-hash)
-          (make-hasheq)))
+  (define f
+    (skfont font features family style size
+            ascent descent height
+            avg-char-width
+            (if (bitwise-bit-set? flags 1) underline-position (fl/ descent 2.0))
+            (if (bitwise-bit-set? flags 0) underline-thickness (flmax 1.0 (fl/ size 14.0)))
+            aligned?
+            edging
+            (make-hasheqv)
+            (make-hash)
+            (make-hasheq)))
+  (register-finalizer f release-skfont)
+  f)
+
+;; Releases the native objects of an `skfont` that is no longer reachable. Uses of an `skfont`'s
+;; native objects are within a `with-skfont` form, which keeps the `skfont` reachable.
+(define (release-skfont f)
+  (sk_font_delete (skfont-font f))
+  (sk_fontstyle_delete (skfont-style f))
+  ;; A fallback font can be in the table under both a family name and 'emoji
+  (for ([font (in-list (remove-duplicates (hash-values (skfont-fallbacks f)) eq?))])
+    (sk_font_delete font)))
+
+;; Gets an `skfont` and keeps it reachable until `body` returns, so that its native objects
+;; remain valid
+(define-syntax-rule (with-skfont [f (desc smoothing hinting arg ...)] body ...)
+  (let ([f (get-skfont desc smoothing hinting arg ...)])
+    (begin0
+      (let () body ...)
+      (void/reference-sink f))))
 
 ;; desc -> (hasheqv key -> skfont); the key combines edging and alignment
 (define fonts (make-weak-hasheq))
@@ -190,8 +213,9 @@
 ;; Returns ascent, descent, and logical height
 (define (font-vertical-metrics font aligned?)
   (sk_font_get_metrics font scratch-metrics)
-  (define raw-ascent (fl- 0.0 (ptr-ref scratch-metrics _float 'abs FM-ASCENT)))
-  (define raw-descent (ptr-ref scratch-metrics _float 'abs FM-DESCENT))
+  (define metrics (ptr-ref scratch-metrics _sk-font-metrics))
+  (define raw-ascent (fl- 0.0 (sk-font-metrics-ascent metrics)))
+  (define raw-descent (sk-font-metrics-descent metrics))
   (define ascent (if aligned? (flceiling raw-ascent) raw-ascent))
   (define descent (if aligned? (flceiling raw-descent) raw-descent))
   (values ascent descent (flceiling (fl+ ascent descent))))
@@ -207,7 +231,7 @@
                      [(unicase) (hash-set given-features "unic" 1)]
                      [(title-caps) (hash-set given-features "titl" 1)]
                      [else given-features]))
-  (define edging (if (eq? smoothing 'unsmoothed) EDGING-ALIAS EDGING-ANTIALIAS))
+  (define edging (if (eq? smoothing 'unsmoothed) SK-EDGING-ALIAS SK-EDGING-ANTIALIAS))
   (define aligned? (eq? hinting 'aligned))
   (define key (let ([k (+ edging (if aligned? 8 0))])
                 (if (hash-empty? features) k (cons k features))))
@@ -227,7 +251,7 @@
 
 (define (fallback-font f tf)
   (define name-s (sk_typeface_get_family_name tf))
-  (define name (sk_string_get_c_str name-s))
+  (define name (sk-string-text name-s))
   (sk_string_destructor name-s)
   (define fallbacks (skfont-fallbacks f))
   (cond
@@ -274,7 +298,7 @@
                             (not (zero? glyph))
                             (let ([shape-run (force shaper)])
                               (and shape-run
-                                   (shape-run font (skfont-size f) (string ch) 0 1 'guess
+                                   (shape-run font (skfont-size f) (string ch) 0 1 'guess #f
                                               (skfont-features f) #f)))))
         (define-values (use-glyph raw-adv)
           (if (and shaped (= 1 (vector-length (vector-ref shaped 0))))
@@ -332,6 +356,11 @@
                                  #f)])
       (dynamic-require 'racket/draw/private/skia/harfbuzz 'shape-run))))
 
+;; Finds a character's script for shaping, loaded with the shaper
+(define script-finder
+  (delay (and (force shaper)
+              (dynamic-require 'racket/draw/private/skia/harfbuzz 'char-script))))
+
 ;; The Unicode bidirectional algorithm, from the "skia-core-lib" package
 (define bidi
   (delay
@@ -339,8 +368,8 @@
                                  (log-error "racket/draw: bidirectional text unavailable: ~a"
                                             (exn-message exn))
                                  #f)])
-      (cons (dynamic-require 'skia/private/bidi 'bidi-resolve-levels)
-            (dynamic-require 'skia/private/bidi 'bidi-reorder-items)))))
+      (cons (dynamic-require 'skia/bidi 'bidi-resolve-levels)
+            (dynamic-require 'skia/bidi 'bidi-reorder-items)))))
 
 ;; Characters at or above U+0590 might have right-to-left or explicit bidirectional
 ;; classes; text without them is all left-to-right
@@ -376,7 +405,16 @@
                         (and b (let-values ([(levels dir) ((car b) s 'auto)])
                                  levels)))))
   (define (level-at i) (if levels (vector-ref levels i) 0))
-  ;; Split into runs of (vector font start end level), in logical order
+  ;; A grapheme cluster's script, or #f if its characters all take on the script of surrounding
+  ;; text; scripts matter only for runs that combine grapheme clusters
+  (define char-script (and (not per-grapheme?) (force script-finder)))
+  (define (grapheme-script pos glen)
+    (and char-script
+         (for/or ([i (in-range pos (+ pos glen))])
+           (char-script (string-ref s i)))))
+  ;; Split into runs of (vector font start end level script), in logical order, where `script`
+  ;; is #f if the run so far has only characters that take on the script of surrounding text;
+  ;; such characters join the preceding run, as with Pango, or the following one at the start
   (define runs
     (let loop ([pos 0] [run #f] [acc '()])
       (cond
@@ -385,12 +423,20 @@
          (define glen (string-grapheme-span s pos))
          (define font (grapheme-font f s pos glen))
          (define level (level-at pos))
+         (define script (grapheme-script pos glen))
          (if (and run
                   (not per-grapheme?)
                   (eq? font (vector-ref run 0))
-                  (eqv? level (vector-ref run 3)))
-             (loop (+ pos glen) (vector font (vector-ref run 1) (+ pos glen) level) acc)
-             (loop (+ pos glen) (vector font pos (+ pos glen) level) (if run (cons run acc) acc)))])))
+                  (eqv? level (vector-ref run 3))
+                  (or (not script)
+                      (not (vector-ref run 4))
+                      (eqv? script (vector-ref run 4))))
+             (loop (+ pos glen)
+                   (vector font (vector-ref run 1) (+ pos glen) level (or (vector-ref run 4) script))
+                   acc)
+             (loop (+ pos glen)
+                   (vector font pos (+ pos glen) level script)
+                   (if run (cons run acc) acc)))])))
   ;; Put runs in visual order
   (define visual-runs (if levels
                           ((cdr (force bidi)) runs (lambda (r) (vector-ref r 3)))
@@ -407,6 +453,7 @@
       (and shape-run
            (shape-run font (skfont-size f) s start end
                       (if levels (odd? level) 'guess)
+                      (vector-ref r 4)
                       (skfont-features f)
                       round?)))
     (if shaped
@@ -436,10 +483,17 @@
 ;; top-left corner in user space
 (define (text cr mode s x y desc smoothing hinting underlined? blank?
               [combine-mode #f] [features #hash()])
-  (define f (get-skfont desc smoothing hinting features))
-  (if (and combine-mode (force shaper))
-      (shaped-text cr mode s x y f underlined? blank? (eq? combine-mode 'grapheme))
-      (char-text cr mode s x y f underlined? blank?)))
+  (with-skfont [f (desc smoothing hinting features)]
+    (if (and combine-mode (force shaper))
+        (shaped-text cr mode (if (eq? combine-mode 'grapheme) s (string-before-nul s)) x y f
+                     underlined? blank? (eq? combine-mode 'grapheme))
+        (char-text cr mode s x y f underlined? blank?))))
+
+;; Combined text ends at the first NUL character, as with Pango (which receives the text as a
+;; C string); text drawn by characters or by grapheme clusters, as with Pango, does not
+(define (string-before-nul s)
+  (define i (for/first ([ch (in-string s)] [i (in-naturals)] #:when (char=? ch #\nul)) i))
+  (if i (substring s 0 i) s))
 
 (define (char-text cr mode s x y f underlined? blank?)
   (define-values (w ascent descent height)
@@ -575,25 +629,25 @@
     (sk_textblob_builder_delete builder)))
 
 (define (glyph-exists? desc smoothing hinting ch)
-  (define f (get-skfont desc smoothing hinting))
-  (not (zero? (vector-ref (char-info f ch) 1))))
+  (with-skfont [f (desc smoothing hinting)]
+    (not (zero? (vector-ref (char-info f ch) 1)))))
 
 (define sample-text "The quick brown fox jumps over the lazy dog.")
 
 ;; Like Pango's approximate character width: the average advance over sample text
 (define (char-width desc smoothing hinting)
-  (define f (get-skfont desc smoothing hinting))
-  (define font (skfont-font f))
-  (fl/ (for/fold ([w 0.0]) ([ch (in-string sample-text)])
-         (fl+ w (glyph-advance font (sk_font_unichar_to_glyph font (char->integer ch)))))
-       (->fl (string-length sample-text))))
+  (with-skfont [f (desc smoothing hinting)]
+    (define font (skfont-font f))
+    (fl/ (for/fold ([w 0.0]) ([ch (in-string sample-text)])
+           (fl+ w (glyph-advance font (sk_font_unichar_to_glyph font (char->integer ch)))))
+         (->fl (string-length sample-text)))))
 
 (define (char-height desc smoothing hinting)
-  (define f (get-skfont desc smoothing hinting))
-  (define font (skfont-font f))
-  (sk_font_get_metrics font scratch-metrics)
-  (fl+ (fl- 0.0 (ptr-ref scratch-metrics _float 'abs FM-ASCENT))
-       (ptr-ref scratch-metrics _float 'abs FM-DESCENT)))
+  (with-skfont [f (desc smoothing hinting)]
+    (sk_font_get_metrics (skfont-font f) scratch-metrics)
+    (define metrics (ptr-ref scratch-metrics _sk-font-metrics))
+    (fl+ (fl- 0.0 (sk-font-metrics-ascent metrics))
+         (sk-font-metrics-descent metrics))))
 
 ;;;
 ;;; Font lists
@@ -601,14 +655,14 @@
 
 (define (sk-string->string s)
   (begin0
-    (sk_string_get_c_str s)
+    (sk-string-text s)
     (sk_string_destructor s)))
 
 ;; Like `get-face-list` with Pango: family names, or (with `all-variants?`) a description
 ;; string for each face, such as "Helvetica, Bold"
 (define (face-list mode all-variants?)
   (check-font-files!)
-  (define style (sk_fontstyle_new 400 5 FONT-SLANT-UPRIGHT))
+  (define style (sk_fontstyle_new 400 5 SK-FONT-SLANT-UPRIGHT))
   (define (styleset-faces set family)
     (for/list ([i (in-range (sk_fontstyleset_get_count set))])
       (define name-s (sk_string_new_empty))
