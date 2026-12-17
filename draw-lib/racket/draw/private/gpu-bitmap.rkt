@@ -84,9 +84,12 @@
     ;; Drawing uses the GPU surface directly
     (define/override (get-draw-surface) (or s (super get-draw-surface)))
     (define/override (get-draw-target-surface) (or s (super get-draw-target-surface)))
-    ;; An opaque bitmap used as a mask has full coverage, which differs from an opaque
-    ;; ordinary bitmap, where the inverted color serves as the mask
     (define/override (get-draw-alpha-surface) (or s (super get-draw-alpha-surface)))
+    ;; A GPU bitmap cannot be used as a mask, which `draw-bitmap` checks. A color bitmap without
+    ;; an alpha channel masks by its inverted gray level, which would require reading back a GPU
+    ;; bitmap's pixels; to keep the rule simple, GPU bitmaps with an alpha channel are disallowed
+    ;; as masks, too.
+    (define/override (is-gpu-bitmap?) #t)
     (define/override (surface-flush) (void))
 
     ;; A platform layer gets a Cairo surface with a copy of the pixels

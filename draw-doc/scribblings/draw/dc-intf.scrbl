@@ -103,7 +103,11 @@ If a @racket[mask] bitmap is supplied, it must have the same width and height
  true, otherwise @|MismatchExn|. The @racket[source] bitmap and @racket[mask]
  bitmap can be the same object, but if the drawing context is a
  @racket[bitmap-dc%] object, both bitmaps must be distinct from the
- destination bitmap, otherwise @|MismatchExn|.
+ destination bitmap, otherwise @|MismatchExn|. A bitmap that draws
+ with the GPU, such as a bitmap from the @method[canvas% make-bitmap]
+ method of a canvas that has the @racket['gpu] style, cannot be used as
+ @racket[mask]; if @racket[mask] is such a bitmap,
+ @racket[exn:fail:contract] is raised.
 
 The effect of @racket[mask] on drawing depends on the type of the
 @racket[mask] bitmap:

@@ -1992,6 +1992,10 @@
                                                     src dest-x dest-y src-x src-y src-w src-h msrc-x msrc-y
                                                     style color mask)
       (check-ok who)
+      (when (and mask (send mask is-gpu-bitmap?))
+        (raise-arguments-error (method-name 'dc<%> who)
+                               "a GPU bitmap cannot be used as a mask"
+                               "mask" mask))
       (let-values ([(src src-x src-y use-alpha)
                     (if (and (alpha . < . 1.0)
                              (send src is-color?)

@@ -188,6 +188,9 @@
 
     (define/public (surface-flush)
       (cairo_surface_flush s))
+
+    ;; Overridden by GPU bitmaps, which cannot be used as a mask
+    (define/public (is-gpu-bitmap?) #f)
     
     (define alt? #f)
     (define width 0)

@@ -14,6 +14,7 @@
   get-draw-surface
   get-draw-target-surface
   get-draw-alpha-surface
+  is-gpu-bitmap?
   get-rsurface
   get-cairo-device-scale
   release-bitmap-storage
