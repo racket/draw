@@ -14,6 +14,11 @@
 ;; in the selected font is drawn with a fallback typeface that has one. Glyphs are cached per
 ;; font and character.
 ;;
+;; A tab advances to the next tab stop, where stops are every 8 space widths, like Pango's
+;; default tab stops. Each character drawn by itself starts at a stop, so it has the full tab
+;; width; in combined text, the text between tabs is shaped separately (as in Pango, where a tab
+;; ends a run), and stops are measured from the start of the text.
+;;
 ;; In combine mode, text is shaped with HarfBuzz (see "harfbuzz.rkt"), which implements
 ;; kerning, ligatures, and complex scripts, and which applies a font's OpenType feature
 ;; settings. The text is first split into runs by bidirectional level and by font, where a
@@ -23,6 +28,8 @@
 
 (require ffi/unsafe
          (only-in racket/list remove-duplicates)
+         (only-in racket/string string-split)
+         (only-in racket/vector vector-copy)
          racket/flonum
          racket/promise
          "../font-desc.rkt"
@@ -278,6 +285,13 @@
 (define (char-info f ch)
   (define glyphs (skfont-glyphs f))
   (or (hash-ref glyphs ch #f)
+      (and (eqv? ch #\tab)
+           ;; Drawn as a space with the width of a tab stop
+           (let* ([sp (char-info f #\space)]
+                  [info (vector-copy sp)])
+             (vector-set! info 2 (fl* 8.0 (vector-ref sp 2)))
+             (hash-set! glyphs ch info)
+             info))
       (let* ([cp (char->integer ch)]
              [main (skfont-font f)]
              [g (sk_font_unichar_to_glyph main cp)])
@@ -396,7 +410,30 @@
 
 ;; A shaped run is (vector font glyphs xs ys width); glyphs is a vector of glyph IDs, and xs
 ;; and ys are flvectors of glyph offsets from the run's origin
+;; Shapes text that may contain tabs: the text between tabs is shaped separately, and a run
+;; with no glyphs fills the space to a tab stop
 (define (shape-text f s per-grapheme?)
+  (cond
+    [(for/or ([ch (in-string s)]) (eqv? ch #\tab))
+     (define tab-w (vector-ref (char-info f #\tab) 2))
+     (define (gap w) (vector (skfont-font f) (vector) (make-flvector 0) (make-flvector 0) w))
+     (let loop ([pieces (string-split s "\t" #:trim? #f)] [x 0.0] [acc '()])
+       (define runs (if (equal? (car pieces) "")
+                        '()
+                        (shape-text-without-tabs f (car pieces) per-grapheme?)))
+       (define end (for/fold ([x x]) ([r (in-list runs)]) (fl+ x (vector-ref r 4))))
+       (cond
+         [(null? (cdr pieces)) (apply append (reverse (cons runs acc)))]
+         [else
+          ;; Each grapheme cluster is drawn by itself in 'grapheme mode, so a tab there has
+          ;; the full width, as when drawing by characters
+          (define stop (if (or per-grapheme? (not (tab-w . fl> . 0.0)))
+                           (fl+ end tab-w)
+                           (fl* tab-w (fl+ 1.0 (flfloor (fl/ end tab-w))))))
+          (loop (cdr pieces) stop (list* (list (gap (fl- stop end))) runs acc))]))]
+    [else (shape-text-without-tabs f s per-grapheme?)]))
+
+(define (shape-text-without-tabs f s per-grapheme?)
   (define shape-run (force shaper))
   (define len (string-length s))
   (define levels (and (not per-grapheme?)

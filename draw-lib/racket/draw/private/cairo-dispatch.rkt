@@ -35,7 +35,8 @@
                                 cairo_surface_flush cairo_surface_mark_dirty
                                 cairo_surface_status))
          "pattern.rkt"
-         "rsurface.rkt")
+         "rsurface.rkt"
+         "gsurface.rkt")
 
 ;; Drawing contexts can be implemented either by Cairo or by Skia. When the
 ;; `PLT_DRAW_BACKEND` environment variable is set to "skia" and the
@@ -89,11 +90,14 @@
          skia-cr?
          create-bitmap-cr
          cr-drawing-done
+         cr-drawing-enter
+         cr-drawing-leave
          create-alpha-group-surface
          create-document-cr
          finish-document-cr
          skia-text-procs
-         maybe-skia-text-procs)
+         maybe-skia-text-procs
+         skia-backend-procedure)
 
 ;; ----------------------------------------
 ;; Backend selection
@@ -145,6 +149,13 @@
 (define (cr-drawing-done cr)
   (unless (cpointer? cr) (sk:drawing-done cr)))
 
+;; Bracket each drawing operation, in atomic mode, so that a GPU target's context is
+;; ready for drawing
+(define (cr-drawing-enter cr)
+  (unless (cpointer? cr) (sk:drawing-enter cr)))
+(define (cr-drawing-leave cr)
+  (unless (cpointer? cr) (sk:drawing-leave cr)))
+
 ;; Creates a surface for drawing an alpha group that will be composited to `cr`
 (define (create-alpha-group-surface cr)
   (if (cpointer? cr)
@@ -164,6 +175,12 @@
 
 ;; Text operations for Skia contexts
 (define (skia-text-procs) (hash-ref (get-skia-backend) 'text))
+
+;; Returns the backend's procedure for `key`, or #f if Skia is not in use
+(define (skia-backend-procedure key)
+  (and skia-requested?
+       (let ([b (get-skia-backend)])
+         (and b (hash-ref b key #f)))))
 
 ;; Returns the Skia text procedures when Skia is selected and available, #f otherwise; used
 ;; for font operations that are not tied to a drawing context
@@ -294,13 +311,17 @@
                  (make-invalid-rsurface format 'memory))])]
     [else (c:cairo_image_surface_create format w h)]))
 
-;; Converts a surface for use with Cairo functions
+;; Converts a surface for use with Cairo functions. For a GPU surface, the result is a copy of
+;; its pixels that is valid only until the next conversion.
 (define (surface->cairo s)
-  (if (rsurface? s) (rsurface->cairo s) s))
+  (cond
+    [(rsurface? s) (rsurface->cairo s)]
+    [(gsurface? s) ((hash-ref (get-skia-backend) 'gsurface->cairo) s)]
+    [else s]))
 
 (define (cairo_create s)
   (cond
-    [(rsurface? s) (create-bitmap-cr s)]
+    [(or (rsurface? s) (gsurface? s)) (create-bitmap-cr s)]
     [(cpointer? s) (c:cairo_create s)]
     [else (sk:cairo_create s)]))
 
@@ -312,17 +333,27 @@
 (define (cairo_surface_destroy s)
   (cond
     [(rsurface? s) (rsurface-destroy! s)]
+    [(gsurface? s) (gsurface-destroy! s)]
     [(cpointer? s) (c:cairo_surface_destroy s)]
     [else (sk:cairo_surface_destroy s)]))
 
 (define (cairo_surface_flush s)
-  (if (rsurface? s) (rsurface-flush! s) (c:cairo_surface_flush s)))
+  (cond
+    [(rsurface? s) (rsurface-flush! s)]
+    [(gsurface? s) (void)]
+    [else (c:cairo_surface_flush s)]))
 
 (define (cairo_surface_mark_dirty s)
-  (if (rsurface? s) (rsurface-mark-dirty! s) (c:cairo_surface_mark_dirty s)))
+  (cond
+    [(rsurface? s) (rsurface-mark-dirty! s)]
+    [(gsurface? s) (void)]
+    [else (c:cairo_surface_mark_dirty s)]))
 
 (define (cairo_surface_status s)
-  (if (rsurface? s) (rsurface-status s) (c:cairo_surface_status s)))
+  (cond
+    [(rsurface? s) (rsurface-status s)]
+    [(gsurface? s) (if (gsurface-sk s) CAIRO_STATUS_SUCCESS 1)] ; 1 = CAIRO_STATUS_NO_MEMORY
+    [else (c:cairo_surface_status s)]))
 
 (define (cairo_image_surface_get_data* s)
   (if (rsurface? s) (rsurface-data s) (c:cairo_image_surface_get_data* s)))
@@ -367,6 +398,8 @@
   (unless (rpattern? p) (c:cairo_pattern_destroy p)))
 
 (define sk:drawing-done not-loaded)
+(define sk:drawing-enter not-loaded)
+(define sk:drawing-leave not-loaded)
 (define sk:create-group-surface not-loaded)
 
 (define (install-skia-procs! h)
@@ -377,4 +410,6 @@
   (set! sk:cairo_set_source (hash-ref h 'cairo_set_source))
   (set! sk:cairo_mask (hash-ref h 'cairo_mask))
   (set! sk:drawing-done (hash-ref h 'drawing-done))
+  (set! sk:drawing-enter (hash-ref h 'drawing-enter))
+  (set! sk:drawing-leave (hash-ref h 'drawing-leave))
   (set! sk:create-group-surface (hash-ref h 'create-group-surface)))

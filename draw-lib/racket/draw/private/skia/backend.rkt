@@ -18,7 +18,8 @@
 (require racket/runtime-path
          (for-syntax racket/base)
          "cairo.rkt"
-         "text.rkt")
+         "text.rkt"
+         "gpu.rkt")
 
 ;; Makes `raco exe` include the modules that the backend loads with `dynamic-require`. The
 ;; "skia-core-lib" modules are included only if that package is installed when the executable
@@ -41,10 +42,20 @@
   (hasheq 'supported? skia-image-surface-supported?
           'create-for-image-surface skia-create-for-image-surface
           'drawing-done skia-cr-release!
+          'drawing-enter skia-cr-enter!
+          'drawing-leave skia-cr-leave!
           'create-group-surface skia-create-group-surface
           'create-document skia-create-document
           'finish-document skia-finish-document
           'text skia-text-procs
+
+          'gpu-make-metal-context skia-gpu-make-metal-context
+          'gpu-make-gl-context skia-gpu-make-gl-context
+          'gpu-make-surface skia-gpu-make-surface
+          'gpu-present-to-metal-texture skia-gpu-present-to-metal-texture
+          'gpu-present-to-gl-framebuffer skia-gpu-present-to-gl-framebuffer
+          'gpu-flush skia-gpu-flush!
+          'gsurface->cairo gsurface->cairo
 
           'cairo_create cairo_create
           'cairo_destroy cairo_destroy

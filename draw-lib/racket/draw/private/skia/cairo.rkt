@@ -50,9 +50,13 @@
          "../../unsafe/cairo-lib.rkt"
          "native.rkt"
          "../pattern.rkt"
-         "../rsurface.rkt")
+         "../rsurface.rkt"
+         "../gsurface.rkt"
+         "gpu.rkt")
 
 (provide skcr?
+         skia-cr-enter!
+         skia-cr-leave!
          sksurface?
          skia-create-document
          skia-finish-document
@@ -223,7 +227,8 @@
 (struct sksurface ([recorder #:mutable]  ; picture recorder, while recording
                    canvas                ; recording canvas
                    [picture #:mutable]   ; recorded picture, after recording
-                   width height))
+                   width height
+                   gpu))                 ; GPU context of the target that the group is for, or #f
 
 ;; Ends recording, if needed, and returns the picture
 (define (sksurface-finish! s)
@@ -232,9 +237,15 @@
         (set-sksurface-picture! s pic)
         pic)))
 
-;; Renders a group into a new raster image, for uses other than compositing it
+;; Renders a group into a new image, for uses other than compositing it; the image is a texture
+;; image if the group is for a GPU target
 (define (sksurface-image s)
   (define pic (sksurface-finish! s))
+  (if (sksurface-gpu s)
+      (gpu-picture-image (sksurface-gpu s) pic (sksurface-width s) (sksurface-height s))
+      (raster-picture-image pic s)))
+
+(define (raster-picture-image pic s)
   (set-image-info! scratch-info (sksurface-width s) (sksurface-height s)
                    SK-COLOR-TYPE-BGRA-8888 SK-ALPHA-TYPE-PREMUL)
   (define surf (sk_surface_new_raster scratch-info 0 #f))
@@ -245,6 +256,7 @@
 
 (define (skia-image-surface-supported? s)
   (or (rsurface? s)
+      (gsurface? s)
       (cairo-image-surface-supported? s)))
 
 (define (cairo-image-surface-supported? s)
@@ -376,8 +388,14 @@
 (define skia-create-for-image-surface
   ((allocator (lambda (cr) (destroy-skcr! cr)))
    (lambda (s)
-     (surface-reference! s)
-     (make-skcr (make-sk-surface-for-image-surface s) s))))
+     (cond
+       [(gsurface? s)
+        ;; The context uses the gsurface's Skia surface, which the reference keeps alive
+        (gsurface-reference! s)
+        (make-skcr (gsurface-sk s) s)]
+       [else
+        (surface-reference! s)
+        (make-skcr (make-sk-surface-for-image-surface s) s)]))))
 
 ;; An offscreen surface with the same pixel size as `cr`'s target, for an alpha group
 (define skia-create-group-surface
@@ -390,12 +408,31 @@
      (ptr-set! scratch-rect _float 2 (->fl w))
      (ptr-set! scratch-rect _float 3 (->fl h))
      (define canvas (sk_picture_recorder_begin_recording rec scratch-rect))
-     (sksurface rec canvas #f w h))))
+     (sksurface rec canvas #f w h (skcr-gpu cr)))))
+
+;; Returns the GPU context of the target that `cr` draws to, possibly through groups, or #f
+(define (skcr-gpu cr)
+  (define t (skcr-target cr))
+  (cond
+    [(gsurface? t) (gsurface-context t)]
+    [(sksurface? t) (sksurface-gpu t)]
+    [else #f]))
+
+;; Bracket a sequence of drawing operations with `cr`, so that a GPU context that needs to be
+;; current for drawing is current (see "gpu.rkt")
+(define (skia-cr-enter! cr)
+  (define gpu (skcr-gpu cr))
+  (when gpu (gpu-enter! gpu)))
+
+(define (skia-cr-leave! cr)
+  (define gpu (skcr-gpu cr))
+  (when gpu (gpu-leave! gpu)))
 
 (define (skcr-target-size cr)
   (define t (skcr-target cr))
   (cond
     [(sksurface? t) (values (sksurface-width t) (sksurface-height t))]
+    [(gsurface? t) (values (gsurface-width t) (gsurface-height t))]
     [(skdoc? t) (values (inexact->exact (ceiling (skdoc-width t)))
                         (inexact->exact (ceiling (skdoc-height t))))]
     [(rsurface? t) (values (rsurface-width t) (rsurface-height t))]
@@ -432,6 +469,7 @@
     (cond
       [(sksurface? t) (void)]
       [(skdoc? t) (skdoc-discard! t)]
+      [(gsurface? t) (gsurface-destroy! t)]
       [else
        (sk_surface_unref (skcr-sk-surface cr))
        (surface-destroy! t)])))
@@ -444,6 +482,7 @@
     (define t (skcr-target cr))
     (cond
       [(sksurface? t) (void)]
+      [(gsurface? t) (void)]
       [(skdoc? t) (set-skdoc-page-dirty?! t #t)]
       [(rsurface? t) (rsurface-mark-dirty! t)]
       [else (c:surface_mark_dirty t)])))
@@ -931,7 +970,7 @@
   (define t (skcr-target cr))
   (if (and (skdoc? t) (eq? (skdoc-kind t) 'svg))
       (svg-shader p (gstate-pattern-m st) canvas-m t)
-      (pattern->shader p (gstate-pattern-m st) canvas-m (recording? cr))))
+      (pattern->shader p (gstate-pattern-m st) canvas-m (recording? cr) (skcr-gpu cr))))
 
 ;; Skia's SVG output supports image and linear-gradient shaders only with an identity local
 ;; matrix. A linear gradient whose matrix is a similarity transform (rotation, uniform scale,
@@ -998,7 +1037,8 @@
                           (write-sk-matrix! scratch-matrix local))
     (sk_image_unref img)))
 
-(define (pattern->shader p pattern-ctm canvas-m copy?)
+;; `gpu` is the GPU context of the target, if any, which determines how a GPU surface is used
+(define (pattern->shader p pattern-ctm canvas-m copy? [gpu #f])
   (define local (pattern-local-matrix pattern-ctm (pattern-inverse p) canvas-m))
   (define g (rpattern-geometry p))
   (define tile (extend->tile (rpattern-extend p)))
@@ -1013,6 +1053,11 @@
      (cond
        [(sksurface? s)
         (define img (sksurface-image s))
+        (begin0
+          (make-shader img)
+          (sk_image_unref img))]
+       [(gsurface? s)
+        (define img (gsurface-image s gpu))
         (begin0
           (make-shader img)
           (sk_image_unref img))]
@@ -1065,6 +1110,13 @@
        (free colors)
        (free positions))]
     [else #f]))
+
+;; Returns an image for a GPU surface: a texture image if it is to be drawn in the surface's own
+;; GPU context, a raster copy of its pixels otherwise
+(define (gsurface-image s gpu)
+  (if (eq? gpu (gsurface-context s))
+      (gsurface-snapshot s)
+      (gsurface-raster-image s)))
 
 ;; Calls `proc` with a Skia image for the pixels of a Racket-allocated surface or a Cairo
 ;; surface. Unless `copy?` is true, the image shares the pixels when possible, and it is valid
@@ -1256,6 +1308,10 @@
      (define img (sksurface-image s))
      (draw img)
      (sk_image_unref img)]
+    [(gsurface? s)
+     (define img (gsurface-image s (skcr-gpu cr)))
+     (draw img)
+     (sk_image_unref img)]
     [else (call-with-surface-image s draw #t)])
   (sk_paint_delete paint))
 
@@ -1273,6 +1329,7 @@
        (define-values (w h)
          (cond
            [(sksurface? s) (values (sksurface-width s) (sksurface-height s))]
+           [(gsurface? s) (values (gsurface-width s) (gsurface-height s))]
            [(rsurface? s) (values (rsurface-width s) (rsurface-height s))]
            [(= (c:surface_get_type s) CAIRO_SURFACE_TYPE_IMAGE)
             (values (c:image_surface_get_width s) (c:image_surface_get_height s))]
@@ -1312,7 +1369,7 @@
   (define op (gstate-op st))
   (define (draw-mask! blend)
     (define mask-paint (sk_paint_new))
-    (define mask-shader (pattern->shader mask-p (gstate-m st) #f (recording? cr)))
+    (define mask-shader (pattern->shader mask-p (gstate-m st) #f (recording? cr) (skcr-gpu cr)))
     (sk_paint_set_shader mask-paint mask-shader)
     (sk_paint_set_blendmode mask-paint blend)
     (sk_canvas_draw_paint canvas mask-paint)

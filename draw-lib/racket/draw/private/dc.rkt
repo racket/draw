@@ -307,12 +307,16 @@
                            (and (pair? alphas)
                                 (alpha-layer-cr (car alphas))))]
                [cr (or alpha-cr (get-cr))])
-          (if cr 
-              (begin0
-                (begin . body)
-                (unless alpha-cr
-                  (release-cr cr))
-                (end-atomic))
+          (if cr
+              (begin
+                ;; Makes a GPU target's context ready for drawing (see "skia/gpu.rkt")
+                (cr-drawing-enter cr)
+                (begin0
+                  (begin . body)
+                  (cr-drawing-leave cr)
+                  (unless alpha-cr
+                    (release-cr cr))
+                  (end-atomic)))
               (begin
                 (end-atomic)
                 default))))

@@ -62,7 +62,62 @@
   sk_font_set_hinting sk_font_set_subpixel sk_font_set_linear_metrics sk_font_set_baseline_snap
   sk_font_get_metrics sk_font_unichar_to_glyph sk_font_get_widths_bounds sk_font_get_path
   sk_textblob_builder_new sk_textblob_builder_delete sk_textblob_builder_alloc_run_pos
-  sk_textblob_builder_make sk_textblob_unref)
+  sk_textblob_builder_make sk_textblob_unref
+  sk_canvas_clear sk_surface_read_pixels)
+
+;; GPU entry points, which `skia/unsafe/native` does not export; they are bound directly in the
+;; loaded library, with types that follow the SkiaSharp C API. Each GPU API's functions are
+;; looked up only when they are first used, so that a library without that API can be used
+;; for others.
+(define skia-native-library
+  (dynamic-require 'skia/unsafe/native 'skia-native-library))
+
+(define-syntax-rule (define-skia-gpu-procedures [name type] ...)
+  (begin (define name
+           (let ([proc #f])
+             (lambda args
+               (unless proc (set! proc (get-ffi-obj 'name (skia-native-library) type)))
+               (apply proc args))))
+         ...))
+
+;; A callback that looks up a GL function by name, given the context pointer that was passed
+;; to `gr_glinterface_assemble_gl_interface`
+(define _gr-gl-get-proc (_fun _pointer _string/utf-8 -> _pointer))
+
+(define-skia-gpu-procedures
+  ;; device, queue -> context
+  [gr_direct_context_make_metal (_fun _pointer _pointer -> _pointer)]
+  ;; GL interface -> context; the interface's GL context must be current
+  [gr_direct_context_make_gl (_fun _pointer -> _pointer)]
+  ;; -> interface for the current GL context, using the platform's usual loader
+  [gr_glinterface_create_native_interface (_fun -> _pointer)]
+  ;; loader context, loader -> interface for the current GL context
+  [gr_glinterface_assemble_gl_interface (_fun _pointer _gr-gl-get-proc -> _pointer)]
+  [gr_glinterface_unref (_fun _pointer -> _void)]
+  [gr_direct_context_flush (_fun _pointer -> _void)]
+  ;; context, sync-cpu? -> ok?
+  [gr_direct_context_submit (_fun _pointer _stdbool -> _stdbool)]
+  ;; context, budgeted?, image info, sample count, origin, surface props, mipmapped? -> surface
+  [sk_surface_new_render_target (_fun _pointer _stdbool _pointer _int _int _pointer _stdbool
+                                      -> _pointer)]
+  ;; width, height, texture info (a pointer to an `MTLTexture`) -> target
+  [gr_backendrendertarget_new_metal (_fun _int _int _pointer -> _pointer)]
+  ;; width, height, sample count, stencil bits, framebuffer info -> target
+  [gr_backendrendertarget_new_gl (_fun _int _int _int _int _gr-gl-framebuffer-info-pointer
+                                       -> _pointer)]
+  [gr_backendrendertarget_delete (_fun _pointer -> _void)]
+  ;; context, target, origin, color type, color space, surface props -> surface
+  [sk_surface_new_backend_render_target (_fun _pointer _pointer _int _int _pointer _pointer
+                                              -> _pointer)])
+
+;; GrSurfaceOrigin
+(define GR-SURFACE-ORIGIN-TOP-LEFT 0)
+(define GR-SURFACE-ORIGIN-BOTTOM-LEFT 1)
+
+;; gr_gl_framebufferinfo_t: a framebuffer object's name and its color format, such as
+;; GL-RGBA8
+(define-cstruct _gr-gl-framebuffer-info ([fboid _uint32] [format _uint32] [protected? _stdbool]))
+(define GL-RGBA8 #x8058)
 
 ;; Record layouts and enumeration values
 (define-skia-values
@@ -79,7 +134,8 @@
   SK-BLEND-COLOR SK-BLEND-LUMINOSITY SK-STYLE-FILL SK-STYLE-STROKE SK-CAP-BUTT SK-CAP-ROUND
   SK-CAP-SQUARE SK-JOIN-MITER SK-JOIN-ROUND SK-JOIN-BEVEL SK-FILL-WINDING SK-FILL-EVEN-ODD
   SK-CLIP-INTERSECT SK-TILE-CLAMP SK-TILE-REPEAT SK-TILE-MIRROR SK-TILE-DECAL
-  SK-COLOR-TYPE-ALPHA-8 SK-COLOR-TYPE-BGRA-8888 SK-ALPHA-TYPE-OPAQUE SK-ALPHA-TYPE-PREMUL
+  SK-COLOR-TYPE-ALPHA-8 SK-COLOR-TYPE-BGRA-8888 SK-COLOR-TYPE-RGBA-8888 SK-ALPHA-TYPE-OPAQUE
+  SK-ALPHA-TYPE-PREMUL
   SK-EDGING-ALIAS SK-EDGING-ANTIALIAS SK-HINTING-NONE SK-HINTING-SLIGHT SK-FONT-SLANT-UPRIGHT
   SK-FONT-SLANT-ITALIC SK-FONT-SLANT-OBLIQUE)
 
