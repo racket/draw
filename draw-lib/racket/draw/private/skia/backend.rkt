@@ -32,6 +32,7 @@
        (list `(module racket/draw/private/skia/harfbuzz ,(#%variable-reference)))
        (if (collection-file-path "native.rkt" "skia" "unsafe" #:fail (lambda (msg) #f))
            (list `(module skia/unsafe/native ,(#%variable-reference))
+                 `(module skia/unsafe/gpu ,(#%variable-reference))
                  `(module skia/unsafe/harfbuzz ,(#%variable-reference))
                  `(module skia/bidi ,(#%variable-reference)))
            '()))))

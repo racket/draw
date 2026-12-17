@@ -65,58 +65,33 @@
   sk_textblob_builder_make sk_textblob_unref
   sk_canvas_clear sk_surface_read_pixels)
 
-;; GPU entry points, which `skia/unsafe/native` does not export; they are bound directly in the
-;; loaded library, with types that follow the SkiaSharp C API. Each GPU API's functions are
-;; looked up only when they are first used, so that a library without that API can be used
-;; for others.
-(define skia-native-library
-  (dynamic-require 'skia/unsafe/native 'skia-native-library))
+;; GPU entry points, record layouts, and constants, from `skia/unsafe/gpu`. A GPU API's entry
+;; points exist only in a library that supports the API, so each procedure is resolved on its
+;; first call.
+(define skia-gpu-procedure (dynamic-require 'skia/unsafe/gpu 'skia-gpu-procedure))
 
-(define-syntax-rule (define-skia-gpu-procedures [name type] ...)
+(define-syntax-rule (define-skia-gpu-procedures name ...)
   (begin (define name
            (let ([proc #f])
              (lambda args
-               (unless proc (set! proc (get-ffi-obj 'name (skia-native-library) type)))
+               (unless proc (set! proc (skia-gpu-procedure 'name)))
                (apply proc args))))
          ...))
 
-;; A callback that looks up a GL function by name, given the context pointer that was passed
-;; to `gr_glinterface_assemble_gl_interface`
-(define _gr-gl-get-proc (_fun _pointer _string/utf-8 -> _pointer))
+(define-syntax-rule (define-skia-gpu-values name ...)
+  (begin (define name (dynamic-require 'skia/unsafe/gpu 'name)) ...))
 
 (define-skia-gpu-procedures
-  ;; device, queue -> context
-  [gr_direct_context_make_metal (_fun _pointer _pointer -> _pointer)]
-  ;; GL interface -> context; the interface's GL context must be current
-  [gr_direct_context_make_gl (_fun _pointer -> _pointer)]
-  ;; -> interface for the current GL context, using the platform's usual loader
-  [gr_glinterface_create_native_interface (_fun -> _pointer)]
-  ;; loader context, loader -> interface for the current GL context
-  [gr_glinterface_assemble_gl_interface (_fun _pointer _gr-gl-get-proc -> _pointer)]
-  [gr_glinterface_unref (_fun _pointer -> _void)]
-  [gr_direct_context_flush (_fun _pointer -> _void)]
-  ;; context, sync-cpu? -> ok?
-  [gr_direct_context_submit (_fun _pointer _stdbool -> _stdbool)]
-  ;; context, budgeted?, image info, sample count, origin, surface props, mipmapped? -> surface
-  [sk_surface_new_render_target (_fun _pointer _stdbool _pointer _int _int _pointer _stdbool
-                                      -> _pointer)]
-  ;; width, height, texture info (a pointer to an `MTLTexture`) -> target
-  [gr_backendrendertarget_new_metal (_fun _int _int _pointer -> _pointer)]
-  ;; width, height, sample count, stencil bits, framebuffer info -> target
-  [gr_backendrendertarget_new_gl (_fun _int _int _int _int _gr-gl-framebuffer-info-pointer
-                                       -> _pointer)]
-  [gr_backendrendertarget_delete (_fun _pointer -> _void)]
-  ;; context, target, origin, color type, color space, surface props -> surface
-  [sk_surface_new_backend_render_target (_fun _pointer _pointer _int _int _pointer _pointer
-                                              -> _pointer)])
+  gr_direct_context_make_metal gr_direct_context_make_gl
+  gr_glinterface_create_native_interface gr_glinterface_assemble_gl_interface
+  gr_glinterface_unref gr_direct_context_flush gr_direct_context_submit
+  sk_surface_new_render_target gr_backendrendertarget_new_metal gr_backendrendertarget_new_gl
+  gr_backendrendertarget_delete sk_surface_new_backend_render_target)
 
-;; GrSurfaceOrigin
-(define GR-SURFACE-ORIGIN-TOP-LEFT 0)
-(define GR-SURFACE-ORIGIN-BOTTOM-LEFT 1)
+(define-skia-gpu-values
+  make-gr-gl-framebuffer-info GR-SURFACE-ORIGIN-TOP-LEFT GR-SURFACE-ORIGIN-BOTTOM-LEFT)
 
-;; gr_gl_framebufferinfo_t: a framebuffer object's name and its color format, such as
-;; GL-RGBA8
-(define-cstruct _gr-gl-framebuffer-info ([fboid _uint32] [format _uint32] [protected? _stdbool]))
+;; The GL internal format for an RGBA framebuffer
 (define GL-RGBA8 #x8058)
 
 ;; Record layouts and enumeration values

@@ -8,6 +8,14 @@
 ;; Skia typeface from the typeface's font data, and shaping results are in font units scaled
 ;; to a requested size.
 ;;
+;; HarfBuzz reads the font data itself, so for a variable font, it sees the font's default
+;; instance, while Skia draws glyphs from the instance that the platform's font manager selected.
+;; On macOS, for example, the system UI font has an optical-size axis whose default is a
+;; narrower design than the one that Skia draws at text sizes. So that glyphs are positioned
+;; for the glyphs that are actually drawn, a HarfBuzz font gets its glyph advances from the
+;; Skia font being shaped, while everything else, such as kerning and mark positioning, comes
+;; from HarfBuzz's own reading of the font.
+;;
 ;; The HarfBuzz entry points come from the `skia/unsafe/harfbuzz` module of the "skia-core-lib"
 ;; package, accessed dynamically like `skia/unsafe/native` (see "native.rkt"). This module is
 ;; itself loaded on demand by "text.rkt", so character-by-character text works without HarfBuzz.
@@ -39,6 +47,77 @@
 ;; One buffer is enough, since shaping is atomic with respect to Racket threads
 (define buffer (hb_buffer_create))
 (define scratch-len (malloc 4 'raw))
+
+;;;
+;;; Advances from Skia
+;;;
+
+;; Font callbacks are not among the entry points that `skia/unsafe/harfbuzz` exports, so they
+;; are bound in its library; with an older "skia-core-lib" that does not provide the library,
+;; HarfBuzz's own advances are used
+(define harfbuzz-native-library
+  (dynamic-require 'skia/unsafe/harfbuzz 'harfbuzz-native-library (lambda () #f)))
+
+;; Arguments: font, font data, count, first glyph, glyph stride, first advance, advance stride,
+;; user data
+(define _hb-get-glyph-advances
+  (_fun #:atomic? #t _pointer _pointer _uint _pointer _uint _pointer _uint _pointer -> _void))
+
+;; The Skia font being shaped and its size, set by `shape-run` around a call to `hb_shape`;
+;; shaping is atomic, so a single setting is enough
+(define current-skfont #f)
+(define current-units-per-pixel 1.0)
+
+(define scratch-glyphs #f)
+(define scratch-widths #f)
+(define scratch-capacity 0)
+
+(define (ensure-scratch! n)
+  (unless (n . <= . scratch-capacity)
+    (when scratch-glyphs (free scratch-glyphs) (free scratch-widths))
+    (define cap (max n (* 2 scratch-capacity) 64))
+    (set! scratch-glyphs (malloc (* 2 cap) 'raw))
+    (set! scratch-widths (malloc (* 4 cap) 'raw))
+    (set! scratch-capacity cap)))
+
+;; Reports the Skia font's advances for a batch of glyphs, in the HarfBuzz font's units
+(define (get-glyph-advances hb-font data count first-glyph glyph-stride first-advance
+                            advance-stride user-data)
+  (ensure-scratch! count)
+  (for ([i (in-range count)])
+    (ptr-set! scratch-glyphs _uint16 i
+              (bitwise-and (ptr-ref first-glyph _uint32 'abs (* i glyph-stride)) #xFFFF)))
+  (sk_font_get_widths_bounds current-skfont scratch-glyphs count scratch-widths #f #f)
+  (for ([i (in-range count)])
+    (ptr-set! first-advance _int32 'abs (* i advance-stride)
+              (fl->exact-integer
+               (flround (fl* current-units-per-pixel
+                             (real->double-flonum (ptr-ref scratch-widths _float i))))))))
+
+;; Font functions that supply advances, or #f if they are unavailable
+(define skia-advance-funcs
+  (and harfbuzz-native-library
+       (let ()
+         (define lib (harfbuzz-native-library))
+         (define (hb name type) (get-ffi-obj name lib type))
+         (define funcs ((hb "hb_font_funcs_create" (_fun -> _pointer))))
+         ((hb "hb_font_funcs_set_glyph_h_advances_func"
+              (_fun _pointer _hb-get-glyph-advances _pointer _pointer -> _void))
+          funcs get-glyph-advances #f #f)
+         ((hb "hb_font_funcs_make_immutable" (_fun _pointer -> _void)) funcs)
+         (vector funcs
+                 (hb "hb_font_create_sub_font" (_fun _pointer -> _pointer))
+                 (hb "hb_font_set_funcs" (_fun _pointer _pointer _pointer _pointer -> _void))))))
+
+;; Returns a font that inherits everything from `font` except glyph advances, which come from
+;; the Skia font being shaped
+(define (make-skia-advance-font font)
+  (cond
+    [skia-advance-funcs
+     (define sub ((vector-ref skia-advance-funcs 1) font))
+     ((vector-ref skia-advance-funcs 2) sub (vector-ref skia-advance-funcs 0) #f #f)
+     sub]
+    [else font]))
 
 ;;;
 ;;; Fonts
@@ -92,7 +171,8 @@
         (hb_face_destroy face)
         (hb_font_set_scale font upem upem)
         (hb_ot_font_set_funcs font)
-        (hbfont font upem)])]))
+        ;; The sub-font holds a reference to `font`, which lives as long as the sub-font
+        (hbfont (make-skia-advance-font font) upem)])]))
 
 ;;;
 ;;; Features
@@ -165,7 +245,10 @@
      (unless (eq? rtl? 'guess)
        (hb_buffer_set_direction buffer (if rtl? hb-direction-rtl hb-direction-ltr)))
      (define-values (feature-array feature-count) (features->array features))
+     (set! current-skfont font)
+     (set! current-units-per-pixel (fl/ (->fl (hbfont-upem hf)) (real->double-flonum size)))
      (hb_shape (hbfont-font hf) buffer feature-array feature-count)
+     (set! current-skfont #f)
      (define count (hb_buffer_get_length buffer))
      (define infos (hb_buffer_get_glyph_infos buffer scratch-len))
      (define positions (hb_buffer_get_glyph_positions buffer scratch-len))
