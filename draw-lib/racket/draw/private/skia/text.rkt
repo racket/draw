@@ -31,7 +31,6 @@
          (only-in racket/string string-split)
          (only-in racket/vector vector-copy)
          racket/flonum
-         racket/promise
          "../font-desc.rkt"
          (only-in "../font-file.rkt"
                   font-file-generation
@@ -310,10 +309,9 @@
         ;; With feature settings, a character's glyph can be different, so shape it
         (define shaped (and (not (hash-empty? (skfont-features f)))
                             (not (zero? glyph))
-                            (let ([shape-run (force shaper)])
-                              (and shape-run
-                                   (shape-run font (skfont-size f) (string ch) 0 1 'guess #f
-                                              (skfont-features f) #f)))))
+                            shaper
+                            (shaper font (skfont-size f) (string ch) 0 1 'guess #f
+                                    (skfont-features f) #f)))
         (define-values (use-glyph raw-adv)
           (if (and shaped (= 1 (vector-length (vector-ref shaped 0))))
               (values (vector-ref (vector-ref shaped 0) 0) (vector-ref shaped 4))
@@ -361,29 +359,34 @@
 ;;; Shaping
 ;;;
 
-;; Loaded on demand, so that character-by-character text does not need HarfBuzz
+;; HarfBuzz and the bidirectional algorithm are loaded when this module is instantiated,
+;; instead of on first use, so that they are never loaded in the atomic mode of a drawing
+;; operation; they cost little compared to the rest of the backend. If HarfBuzz cannot be
+;; loaded, combined text is handled character by character; if the bidirectional algorithm
+;; cannot be loaded, all text is left-to-right.
+
+;; Shapes a run of text (see "harfbuzz.rkt"), or #f if HarfBuzz is unavailable
 (define shaper
-  (delay
-    (with-handlers ([exn:fail? (lambda (exn)
-                                 (log-error "racket/draw: text shaping unavailable: ~a"
-                                            (exn-message exn))
-                                 #f)])
-      (dynamic-require 'racket/draw/private/skia/harfbuzz 'shape-run))))
+  (with-handlers ([exn:fail? (lambda (exn)
+                               (log-error "racket/draw: text shaping unavailable: ~a"
+                                          (exn-message exn))
+                               #f)])
+    (dynamic-require 'racket/draw/private/skia/harfbuzz 'shape-run)))
 
-;; Finds a character's script for shaping, loaded with the shaper
+;; Finds a character's script for shaping, or #f if HarfBuzz is unavailable
 (define script-finder
-  (delay (and (force shaper)
-              (dynamic-require 'racket/draw/private/skia/harfbuzz 'char-script))))
+  (and shaper
+       (dynamic-require 'racket/draw/private/skia/harfbuzz 'char-script)))
 
-;; The Unicode bidirectional algorithm, from the "skia-core-lib" package
+;; The Unicode bidirectional algorithm, from the "skia-core-lib" package: a pair of procedures
+;; to resolve levels and to reorder items, or #f if the algorithm is unavailable
 (define bidi
-  (delay
-    (with-handlers ([exn:fail? (lambda (exn)
-                                 (log-error "racket/draw: bidirectional text unavailable: ~a"
-                                            (exn-message exn))
-                                 #f)])
-      (cons (dynamic-require 'skia/bidi 'bidi-resolve-levels)
-            (dynamic-require 'skia/bidi 'bidi-reorder-items)))))
+  (with-handlers ([exn:fail? (lambda (exn)
+                               (log-error "racket/draw: bidirectional text unavailable: ~a"
+                                          (exn-message exn))
+                               #f)])
+    (cons (dynamic-require 'skia/bidi 'bidi-resolve-levels)
+          (dynamic-require 'skia/bidi 'bidi-reorder-items))))
 
 ;; Characters at or above U+0590 might have right-to-left or explicit bidirectional
 ;; classes; text without them is all left-to-right
@@ -434,17 +437,17 @@
     [else (shape-text-without-tabs f s per-grapheme?)]))
 
 (define (shape-text-without-tabs f s per-grapheme?)
-  (define shape-run (force shaper))
+  (define shape-run shaper)
   (define len (string-length s))
   (define levels (and (not per-grapheme?)
                       (maybe-bidi? s)
-                      (let ([b (force bidi)])
-                        (and b (let-values ([(levels dir) ((car b) s 'auto)])
-                                 levels)))))
+                      bidi
+                      (let-values ([(levels dir) ((car bidi) s 'auto)])
+                        levels)))
   (define (level-at i) (if levels (vector-ref levels i) 0))
   ;; A grapheme cluster's script, or #f if its characters all take on the script of surrounding
   ;; text; scripts matter only for runs that combine grapheme clusters
-  (define char-script (and (not per-grapheme?) (force script-finder)))
+  (define char-script (and (not per-grapheme?) script-finder))
   (define (grapheme-script pos glen)
     (and char-script
          (for/or ([i (in-range pos (+ pos glen))])
@@ -476,7 +479,7 @@
                    (if run (cons run acc) acc)))])))
   ;; Put runs in visual order
   (define visual-runs (if levels
-                          ((cdr (force bidi)) runs (lambda (r) (vector-ref r 3)))
+                          ((cdr bidi) runs (lambda (r) (vector-ref r 3)))
                           runs))
   ;; Advances are rounded only for aligned text; 'unaligned is documented to disable rounding,
   ;; even though Pango (used in Cairo mode) rounds glyph positions in either mode
@@ -521,7 +524,7 @@
 (define (text cr mode s x y desc smoothing hinting underlined? blank?
               [combine-mode #f] [features #hash()])
   (with-skfont [f (desc smoothing hinting features)]
-    (if (and combine-mode (force shaper))
+    (if (and combine-mode shaper)
         (shaped-text cr mode (if (eq? combine-mode 'grapheme) s (string-before-nul s)) x y f
                      underlined? blank? (eq? combine-mode 'grapheme))
         (char-text cr mode s x y f underlined? blank?))))

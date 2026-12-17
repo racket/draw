@@ -87,6 +87,7 @@
          surface->cairo
 
          skia-requested?
+         skia-in-use?
          skia-cr?
          create-bitmap-cr
          cr-drawing-done
@@ -106,24 +107,13 @@
   (let ([v (getenv "PLT_DRAW_BACKEND")])
     (and v (string-ci=? v "skia"))))
 
-;; Loaded on demand: #f until tried, then a hash of procedures or 'unavailable
-(define skia-backend #f)
-
 ;; Makes `raco exe` include the backend, which is loaded with `dynamic-require`
 (define-runtime-module-path-index skia-backend-module 'racket/draw/private/skia/backend)
 
-(define (get-skia-backend)
-  (unless skia-backend
-    (set! skia-backend
-          (with-handlers ([exn:fail? (lambda (exn)
-                                       (log-error "racket/draw: Skia backend unavailable: ~a"
-                                                  (exn-message exn))
-                                       'unavailable)])
-            (define get (dynamic-require 'racket/draw/private/skia/backend 'racket-draw-backend))
-            (define h (get))
-            (install-skia-procs! h)
-            h)))
-  (and (hash? skia-backend) skia-backend))
+;; The Skia backend's procedures, or #f if Skia is not requested or not available. When Skia
+;; is requested, the backend is loaded when this module is instantiated (see `skia-backend`
+;; at the end of the module), rather than on first use, so that it is never loaded in the
+;; atomic mode of a drawing operation.
 
 (define (skia-cr? cr) (not (cpointer? cr)))
 
@@ -137,11 +127,9 @@
              ;; The context holds its own reference to `scratch`
              (rsurface-destroy! scratch)
              cr))
-      (and skia-requested?
-           (let ([b (get-skia-backend)])
-             (and b
-                  ((hash-ref b 'supported?) s)
-                  ((hash-ref b 'create-for-image-surface) s))))
+      (and skia-backend
+           ((hash-ref skia-backend 'supported?) s)
+           ((hash-ref skia-backend 'create-for-image-surface) s))
       (c:cairo_create s)))
 
 ;; Called after a sequence of drawing operations, before the target's pixels
@@ -165,29 +153,26 @@
 ;; Creates a Skia context for PDF or SVG output when Skia is selected and available, or
 ;; returns #f to indicate that Cairo should be used
 (define (create-document-cr kind w h)
-  (and skia-requested?
-       (let ([b (get-skia-backend)])
-         (and b ((hash-ref b 'create-document) kind w h)))))
+  (and skia-backend
+       ((hash-ref skia-backend 'create-document) kind w h)))
 
 ;; Finishes a document created by `create-document-cr`, returning its bytes
 (define (finish-document-cr cr)
-  ((hash-ref (get-skia-backend) 'finish-document) cr))
+  ((hash-ref skia-backend 'finish-document) cr))
 
 ;; Text operations for Skia contexts
-(define (skia-text-procs) (hash-ref (get-skia-backend) 'text))
+(define (skia-text-procs) (hash-ref skia-backend 'text))
 
 ;; Returns the backend's procedure for `key`, or #f if Skia is not in use
 (define (skia-backend-procedure key)
-  (and skia-requested?
-       (let ([b (get-skia-backend)])
-         (and b (hash-ref b key #f)))))
+  (and skia-backend
+       (hash-ref skia-backend key #f)))
 
 ;; Returns the Skia text procedures when Skia is selected and available, #f otherwise; used
 ;; for font operations that are not tied to a drawing context
 (define (maybe-skia-text-procs)
-  (and skia-requested?
-       (let ([b (get-skia-backend)])
-         (and b (hash-ref b 'text)))))
+  (and skia-backend
+       (hash-ref skia-backend 'text)))
 
 ;; ----------------------------------------
 ;; Dispatching functions
@@ -301,10 +286,9 @@
 ;; status
 (define (cairo_image_surface_create format w h)
   (cond
-    [(and skia-requested?
+    [(and skia-backend
           (skia-image-format? format)
-          (not (system-big-endian?))
-          (get-skia-backend))
+          (not (system-big-endian?)))
      (cond
        [(not (rsurface-size-ok? w h)) (make-invalid-rsurface format 'size)]
        [else (or (make-rsurface format w h)
@@ -316,7 +300,7 @@
 (define (surface->cairo s)
   (cond
     [(rsurface? s) (rsurface->cairo s)]
-    [(gsurface? s) ((hash-ref (get-skia-backend) 'gsurface->cairo) s)]
+    [(gsurface? s) ((hash-ref skia-backend 'gsurface->cairo) s)]
     [else s]))
 
 (define (cairo_create s)
@@ -413,3 +397,26 @@
   (set! sk:drawing-enter (hash-ref h 'drawing-enter))
   (set! sk:drawing-leave (hash-ref h 'drawing-leave))
   (set! sk:create-group-surface (hash-ref h 'create-group-surface)))
+
+;; ----------------------------------------
+;; Loading the Skia backend
+
+;; Loaded here, after the definitions that `install-skia-procs!` uses. The backend's modules
+;; must not depend on this module (or on anything that does, such as "dc.rkt"), since this
+;; module is still being instantiated when the backend is loaded; see also
+;; "skia/backend.rkt".
+(define skia-backend
+  (and skia-requested?
+       (with-handlers ([exn:fail? (lambda (exn)
+                                    (log-error "racket/draw: Skia backend unavailable: ~a"
+                                               (exn-message exn))
+                                    #f)])
+         (define get (dynamic-require 'racket/draw/private/skia/backend 'racket-draw-backend))
+         (define h (get))
+         (install-skia-procs! h)
+         h)))
+
+;; Whether drawing uses Skia: Skia is requested, and its backend is available. Code outside
+;; racket/draw that depends on the backend should test this, not `skia-requested?`, so that it
+;; behaves as with Cairo when the backend cannot be loaded.
+(define skia-in-use? (and skia-backend #t))

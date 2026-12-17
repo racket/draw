@@ -18,7 +18,8 @@
 ;;
 ;; The HarfBuzz entry points come from the `skia/unsafe/harfbuzz` module of the "skia-core-lib"
 ;; package, accessed dynamically like `skia/unsafe/native` (see "native.rkt"). This module is
-;; itself loaded on demand by "text.rkt", so character-by-character text works without HarfBuzz.
+;; itself loaded dynamically by "text.rkt", so that if HarfBuzz is unavailable, text is handled
+;; character by character instead of disabling the backend.
 
 (require ffi/unsafe
          racket/flonum

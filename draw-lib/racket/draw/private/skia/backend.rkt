@@ -4,16 +4,20 @@
 ;;; racket/draw Backend Entry Point
 ;;;
 
-;; racket/draw loads this module on demand (with `dynamic-require`) when the `PLT_DRAW_BACKEND`
-;; environment variable selects Skia. The backend is described by a hash table of procedures,
-;; so the rest of racket/draw needs to know only the table's keys.
+;; When the `PLT_DRAW_BACKEND` environment variable selects Skia, racket/draw loads this module
+;; (with `dynamic-require`) while "../cairo-dispatch.rkt" is being instantiated. The backend is
+;; described by a hash table of procedures, so the rest of racket/draw needs to know only the
+;; table's keys. Since "../cairo-dispatch.rkt" is not yet fully instantiated at that point, the
+;; modules of the backend must not depend on it, or on any module that depends on it (such as
+;; "../dc.rkt" and racket/draw itself).
 ;;
 ;; The modules in this directory call Skia's C API directly, instead of using the Racket
 ;; binding in the "skia-core-lib" package, because the binding's checking and lifetime layers
 ;; cost much more than a direct foreign call. From "skia-core-lib", the backend uses the
-;; `skia/unsafe/native`, `skia/unsafe/harfbuzz`, and `skia/bidi` modules, and only when the
-;; backend is instantiated, so "draw-lib" does not depend on "skia-core-lib". Instantiating this
-;; module fails if "skia-core-lib" is not installed, and racket/draw then uses Cairo.
+;; `skia/unsafe/native`, `skia/unsafe/gpu`, `skia/unsafe/harfbuzz`, and `skia/bidi` modules, and
+;; only when the backend is instantiated, so "draw-lib" does not depend on "skia-core-lib".
+;; Instantiating this module fails if "skia-core-lib" is not installed, and racket/draw then
+;; uses Cairo.
 
 (require racket/runtime-path
          (for-syntax racket/base)
