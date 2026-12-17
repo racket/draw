@@ -103,7 +103,11 @@ If a @racket[mask] bitmap is supplied, it must have the same width and height
  true, otherwise @|MismatchExn|. The @racket[source] bitmap and @racket[mask]
  bitmap can be the same object, but if the drawing context is a
  @racket[bitmap-dc%] object, both bitmaps must be distinct from the
- destination bitmap, otherwise @|MismatchExn|.
+ destination bitmap, otherwise @|MismatchExn|. A bitmap that draws
+ with the GPU, such as a bitmap from the @method[canvas% make-bitmap]
+ method of a canvas that has the @racket['gpu] style, cannot be used as
+ @racket[mask]; if @racket[mask] is such a bitmap,
+ @racket[exn:fail:contract] is raised.
 
 The effect of @racket[mask] on drawing depends on the type of the
 @racket[mask] bitmap:
@@ -419,8 +423,9 @@ Draws a text string at a specified point, using the current text font,
  around this point.
 
 The @racket[text] string is drawn starting from the @racket[offset]
- character, and continuing until the end of @racket[text] or the first
- null character.
+ character and continuing until the end of @racket[text]. When
+ @racket[combine-mode] is a true value other than @racket['grapheme],
+ drawing instead stops at the first null character, if any.
 
 If @racket[combine-mode] is @racket[#f], then the result is the same
  as if each character is drawn separately, and Unicode control
@@ -750,9 +755,11 @@ set-text-background].
 
 
 Returns the size of @racket[str] as it would be drawn in the drawing
- context, starting from the @racket[offset] character of @racket[str],
- and continuing until the end of @racket[str] or the first null
- character.  The @racket[font] argument specifies the font to use in
+ context, starting from the @racket[offset] character of @racket[str]
+ and continuing until the end of @racket[str]---or, when
+ @racket[combine-mode] is a true value other than @racket['grapheme],
+ until the first null character, if any, as for @method[dc<%>
+ draw-text].  The @racket[font] argument specifies the font to use in
  measuring the text; if it is @racket[#f], the current font of the
  drawing area is used. (See also @method[dc<%> set-font].)
 

@@ -7,6 +7,8 @@
          "../unsafe/cairo.rkt"
          "font-syms.rkt"
          "font-dir.rkt"
+         "font-desc.rkt"
+         (only-in "cairo-dispatch.rkt" maybe-skia-text-procs)
          "local.rkt"
          "xp.rkt"
          "lock.rkt"
@@ -33,7 +35,15 @@
 (define attrs-cache (make-ephemeron-hash))
 (struct attrs-key (underlined? feature-settings) #:transparent)
 
-(define (make-pango-attrs key #:no-fallback? [no-fallback? (eq? 'macosx (system-type))])
+;; On Mac OS, Pango's own font fallback is disabled for older Pango libraries, which choose
+;; some symbol glyphs poorly, so that racket/draw's substitution is used instead. The older
+;; libraries are the ones used on 32-bit platforms. Pango's fallback is better when it works,
+;; because racket/draw's substitution lays out pieces of a string separately, which breaks
+;; bidirectional text, combining marks, and joining scripts.
+(define mac-no-fallback? (and (eq? 'macosx (system-type))
+                              (eqv? 32 (system-type 'word))))
+
+(define (make-pango-attrs key #:no-fallback? [no-fallback? mac-no-fallback?])
   (define l (pango_attr_list_new))
   (when no-fallback?
     (pango_attr_list_insert l (pango_attr_fallback_new #f)))
@@ -60,6 +70,7 @@
 
 (define font-descs (make-weak-hash))
 (define ps-font-descs (make-weak-hash))
+(define neutral-font-descs (make-weak-hash))
 (define keys (make-weak-hash))
 
 (define substitute-fonts? (memq (system-type) '(macosx windows)))
@@ -212,6 +223,26 @@
           (atomically (hash-set! font-descs key (make-ephemeron key desc)))
           desc)))
 
+;; Returns a backend-neutral description of the same font as `get-pango` (see
+  ;; "font-desc.rkt"); fonts with the same key share a description
+  (define cached-font-desc #f)
+  (define/public (get-font-desc)
+    (or cached-font-desc
+        (let ([d (or (let ([e (atomically (hash-ref neutral-font-descs key #f))])
+                       (and e (ephemeron-value e)))
+                     (let ([d (make-font-desc (send the-font-name-directory
+                                                    get-screen-name
+                                                    id
+                                                    weight
+                                                    style)
+                                              style
+                                              weight
+                                              size-in-pixels)])
+                       (atomically (hash-set! neutral-font-descs key (make-ephemeron key d)))
+                       d))])
+          (set! cached-font-desc d)
+          d)))
+
   (define pango-attrs #f)
   (define/public (get-pango-attrs)
     (cond
@@ -265,7 +296,12 @@
   (def/public (get-font-key) key)
 
   (define/public (screen-glyph-exists? c [for-label? #f])
-    (has-screen-glyph? c this (get-pango) for-label?))
+    (cond
+      [(maybe-skia-text-procs)
+       => (lambda (procs)
+            ((hash-ref procs 'glyph-exists?) (get-font-desc) smoothing (font->hinting this) c))]
+      [else
+       (has-screen-glyph? c this (get-pango) for-label?)]))
 
   (init-rest args)
   (super-new)
@@ -387,6 +423,12 @@
     (raise-type-error get-face-list "'all or 'mono" mode))
   ;; make sure the default font map has the fonts from added files:
   (font-file-generation)
+  (cond
+    [(maybe-skia-text-procs)
+     => (lambda (procs) ((hash-ref procs 'face-list) mode all-variants?))]
+    [else (pango-face-list mode all-variants?)]))
+
+(define (pango-face-list mode all-variants?)
   (sort
    (apply
     append

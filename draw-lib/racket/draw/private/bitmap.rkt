@@ -8,7 +8,8 @@
          (for-syntax racket/base)
          "syntax.rkt"
          "hold.rkt"
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
+         (only-in "rsurface.rkt" rsurface?)
          "../unsafe/png.rkt"
          "../unsafe/jpeg.rkt"
          "../xbm.rkt"
@@ -187,6 +188,9 @@
 
     (define/public (surface-flush)
       (cairo_surface_flush s))
+
+    ;; Overridden by GPU bitmaps, which cannot be used as a mask
+    (define/public (is-gpu-bitmap?) #f)
     
     (define alt? #f)
     (define width 0)
@@ -634,10 +638,10 @@
 
     (define/private (call-with-alt-bitmap x y w h sc proc)
       (let* ([bm (make-object bitmap% w h #f #t)]
-             [cr (cairo_create (send bm get-cairo-surface))])
+             [cr (cairo_create (send bm get-draw-target-surface))])
         (let ([p (cairo_get_source cr)])
           (cairo_pattern_reference p)
-          (cairo_set_source_surface cr (get-cairo-surface) (- x) (- y))
+          (cairo_set_source_surface cr (get-draw-surface) (- x) (- y))
           (unless (= sc 1)
             (let ([m (make-cairo_matrix_t 0.0 0.0 0.0 0.0 0.0 0.0)])
               (cairo_matrix_init_translate m 0 0)
@@ -649,6 +653,7 @@
           (cairo_fill cr)
           (cairo_set_source cr p)
           (cairo_pattern_destroy p))
+        (cr-drawing-done cr)
         (cairo_destroy cr)
         (proc bm)
         (send bm release-bitmap-storage)))
@@ -787,9 +792,34 @@
 
     (def/public (ok?) (and s #t))
 
-    (define/public (get-cairo-surface) (or s (get-empty-surface)))
+    ;; The `get-cairo-...` methods always return a Cairo surface, which is what a platform
+    ;; layer expects. In a bitmap whose pixels are not in a Cairo surface (see
+    ;; "rsurface.rkt"), the Cairo surface shares the pixels. Drawing within racket/draw
+    ;; uses the `get-draw-...` methods, instead, which can return the pixels directly.
+    (define/public (get-cairo-surface) (surface->cairo (or s (get-empty-surface))))
     (define/public (get-cairo-target-surface) (get-cairo-surface))
-    (define/public (get-cairo-alpha-surface)
+    (define/public (get-cairo-alpha-surface) (surface->cairo (alpha-surface)))
+
+    (define/public (get-draw-surface)
+      (cond
+        [(rsurface? s)
+         ;; A subclass may refine flushing to bring pixels up to date
+         (surface-flush)
+         s]
+        [else (get-cairo-surface)]))
+    ;; Returns the Racket-allocated pixel storage, if any, without flushing
+    (define/public (get-rsurface)
+      (and (rsurface? s) s))
+    (define/public (get-draw-target-surface)
+      (if (rsurface? s) s (get-cairo-target-surface)))
+    (define/public (get-draw-alpha-surface)
+      (if (rsurface? s)
+          (begin
+            (surface-flush)
+            (alpha-surface))
+          (get-cairo-alpha-surface)))
+
+    (define/private (alpha-surface)
       (or (if (or b&w? alpha-channel?)
               s
               (begin
@@ -801,7 +831,7 @@
 
     (define/public (get-backing-scale) (get-cairo-device-scale))
 
-    (define/public (get-handle) s)
+    (define/public (get-handle) (and s (surface->cairo s)))
 
     (define/public (get-argb-pixels x y w h bstr
                                     [get-alpha? #f]

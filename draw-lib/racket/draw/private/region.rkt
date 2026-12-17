@@ -3,7 +3,7 @@
          ffi/unsafe/atomic
          "syntax.rkt"
          "local.rkt"
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
          "dc-path.rkt"
          "dc-intf.rkt"
          "point.rkt")
@@ -177,7 +177,9 @@
                     [temp-cr 
                      (begin0 temp-cr (set! temp-cr #f))]
                     [else
-                     (let ([s (cairo_image_surface_create CAIRO_FORMAT_A8 100 100)])
+                     ;; Used only for path tests, so the surface's size and pixels
+                     ;; don't matter; ARGB32 lets the drawing backend be Skia
+                     (let ([s (cairo_image_surface_create CAIRO_FORMAT_ARGB32 1 1)])
                        (begin0
                         (cairo_create s)
                         (cairo_surface_destroy s)))])))])

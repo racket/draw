@@ -23,7 +23,8 @@
 
 (provide add-font-file!
          (protect-out font-file-generation
-                      install-font-files!))
+                      install-font-files!
+                      get-added-font-files))
 
 (define (fail who path why)
   (error who "could not load font file\n  path: ~a\n  reason: ~a" path why))
@@ -158,6 +159,11 @@
        (define fm (pango_cairo_font_map_new))
        (install-font-files! fm)
        (pango_cairo_font_map_set_default fm)])))
+
+;; Returns the paths of added font files, in the order that they were
+;; added, as of the last call to `font-file-generation`
+(define (get-added-font-files)
+  (reverse added-font-files))
 
 ;; Returns a number that changes when a font file is added, including
 ;; by another place

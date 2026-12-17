@@ -4,6 +4,7 @@
          racket/gui/base
          racket/match
          racket/port
+         (only-in racket/list remove-duplicates)
          (for-syntax racket/base))
 
 ;; GRacket automatic testing basic functions and macros
@@ -557,6 +558,39 @@
   (define-values (aw ah aa ad) (send dc get-text-extent "x " #f #t))
   (define-values (bw bh ba bd) (send dc get-text-extent "x ⇒ y" #f #t))
   (test #t 'no-missing-glyph-truncation (bw . > . aw)))
+
+;; Combined text ends at the first NUL character
+(let ()
+  (define bm (make-bitmap 80 20))
+  (define dc (make-object bitmap-dc% bm))
+  (define-values (aw ah aa ad) (send dc get-text-extent "A" #f #t))
+  (define-values (bw bh ba bd) (send dc get-text-extent "A\u0000BBB" #f #t))
+  (test aw 'nul-truncated-extent bw)
+  (define (ink s)
+    (send dc erase)
+    (send dc draw-text s 2 2 #t)
+    (define px (make-bytes (* 4 80 20)))
+    (send bm get-argb-pixels 0 0 80 20 px)
+    px)
+  (test #t 'nul-truncated-drawing (equal? (ink "A") (ink "A\u0000BBB"))))
+
+;; Resource identifiers in a multipage SVG document are distinct
+(let ()
+  (define o (open-output-bytes))
+  (define dc (new svg-dc% [width 100] [height 100] [output o]))
+  (send dc start-doc "pages")
+  (for ([c '("red" "blue")])
+    (send dc start-page)
+    (send dc set-brush (new brush% [gradient
+                                    (new linear-gradient% [x0 0] [y0 0] [x1 100] [y1 0]
+                                         [stops (list (list 0 (make-object color% c))
+                                                      (list 1 (make-object color% "white")))])]))
+    (send dc draw-rectangle 10 10 80 80)
+    (send dc end-page))
+  (send dc end-doc)
+  (define ids (regexp-match* #rx#" id=\"([^\"]+)\"" (get-output-bytes o) #:match-select cadr))
+  (test #t 'svg-page-ids (and ((length ids) . >= . 2)
+                              (equal? (length ids) (length (remove-duplicates ids))))))
 
 ;; ----------------------------------------
 

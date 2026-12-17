@@ -11,6 +11,11 @@
   get-cairo-surface
   get-cairo-target-surface
   get-cairo-alpha-surface
+  get-draw-surface
+  get-draw-target-surface
+  get-draw-alpha-surface
+  is-gpu-bitmap?
+  get-rsurface
   get-cairo-device-scale
   release-bitmap-storage
   get-bitmap-gl-context
@@ -37,6 +42,7 @@
 
   ;; font%
   get-ps-pango
+  get-font-desc
   get-font-key
 
   ;; brush%

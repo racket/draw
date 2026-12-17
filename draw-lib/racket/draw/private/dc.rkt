@@ -8,7 +8,7 @@
          racket/math
          racket/class
          "local.rkt"
-         "../unsafe/cairo.rkt"
+         "cairo-dispatch.rkt"
          "../unsafe/pango.rkt"
          "color.rkt"
          "pen.rkt"
@@ -307,12 +307,16 @@
                            (and (pair? alphas)
                                 (alpha-layer-cr (car alphas))))]
                [cr (or alpha-cr (get-cr))])
-          (if cr 
-              (begin0
-                (begin . body)
-                (unless alpha-cr
-                  (release-cr cr))
-                (end-atomic))
+          (if cr
+              (begin
+                ;; Makes a GPU target's context ready for drawing (see "skia/gpu.rkt")
+                (cr-drawing-enter cr)
+                (begin0
+                  (begin . body)
+                  (cr-drawing-leave cr)
+                  (unless alpha-cr
+                    (release-cr cr))
+                  (end-atomic)))
               (begin
                 (end-atomic)
                 default))))
@@ -650,6 +654,9 @@
           [(unaligned)
            (cairo_font_options_set_hint_metrics o2 CAIRO_HINT_METRICS_OFF)
            (cairo_font_options_set_hint_style o2 CAIRO_HINT_STYLE_NONE)])
+        ;; Since Pango 1.44, glyph positions are rounded by default even without hinted
+        ;; metrics, but 'unaligned is supposed to disable rounding
+        (pango_context_set_round_glyph_positions context (eq? hinting 'aligned))
         (pango_cairo_context_set_font_options context o2)
         (cairo_font_options_destroy o2)))
 
@@ -818,7 +825,7 @@
         (check-ok 'start-alpha)
         cr
         (let ()
-          (define surface (cairo_recording_surface_create CAIRO_CONTENT_COLOR_ALPHA #f))
+          (define surface (create-alpha-group-surface cr))
           (define alpha-cr (cairo_create surface))
           (do-reset-matrix alpha-cr)
           (set! group-alphas (cons (alpha-layer alpha-cr surface g-alpha alpha) group-alphas))
@@ -909,10 +916,16 @@
              (cairo_set_operator cr CAIRO_OPERATOR_OVER)))))
 
     (define/private (make-pattern-surface cr col draw)
-      (let* ([s (cairo_surface_create_similar (cairo_get_target cr)
-                                              CAIRO_CONTENT_COLOR_ALPHA
-                                              12 12)]
-             [cr2 (cairo_create s)])
+      (let* ([s (if (skia-cr? cr)
+                    ;; A Skia target may be a group recording, which has no similar
+                    ;; surface; draw the tile with Skia into an image
+                    (cairo_image_surface_create CAIRO_FORMAT_ARGB32 12 12)
+                    (cairo_surface_create_similar (cairo_get_target cr)
+                                                  CAIRO_CONTENT_COLOR_ALPHA
+                                                  12 12))]
+             [cr2 (if (skia-cr? cr)
+                      (create-bitmap-cr s)
+                      (cairo_create s))])
         (install-color cr2 col alpha #f)
         (cairo_set_line_width cr2 1)
         (cairo_set_line_cap cr CAIRO_LINE_CAP_ROUND)
@@ -921,6 +934,7 @@
                                    [else CAIRO_ANTIALIAS_GRAY]))
         (draw cr2)
         (cairo_stroke cr2)
+        (cr-drawing-done cr2)
         (cairo_destroy cr2)
         (let* ([p (cairo_pattern_create_for_surface s)])
           (cairo_surface_destroy s)
@@ -969,23 +983,23 @@
                              (= 0 (color-green col))
                              (= 0 (color-blue col))
                              (= 1.0 (color-alpha col))))
-                   (put (send st get-cairo-surface))]
+                   (put (send st get-draw-surface))]
                   [(collapse-bitmap-b&w?)
                    (put (send (bitmap-to-b&w-bitmap 
                                st 0 0 
                                (send st get-width) (send st get-height) mode col
                                #f
                                #f)
-                              get-cairo-surface))]
+                              get-draw-surface))]
                   [(and (send st is-color?)
                         (= alpha 1.0))
-                   (put (send st get-cairo-surface))]
+                   (put (send st get-draw-surface))]
                   [else
                    (put (send (bitmap-to-argb-bitmap 
                                st 0 0 
                                (send st get-width) (send st get-height) 
                                0 0 mode col alpha #f)
-                              get-cairo-surface))])])
+                              get-draw-surface))])])
           (install-surface s transformation)))
       (define (install-surface s transformation)
         (let* ([p (cairo_pattern_create_for_surface s)])
@@ -1438,7 +1452,9 @@
                       (if (or combine-mode
                               (not effective-scale-font-cached?))
                           (values #f #f #f #f)
-                          (let ([cache (get-size-cache (get-pango use-font))])
+                          ;; The cache is keyed by font key, which corresponds to a font
+                          ;; description, and it is filled by Pango-based drawing
+                          (let ([cache (get-size-cache (send use-font get-font-key))])
                             (if (= offset (string-length s))
                                 ;; empty string, so measure space character for height
                                 (let ([v (hash-ref cache (char->integer #\space) #f)])
@@ -1544,7 +1560,8 @@
                     s)]
              [rotate? (and draw-mode (not (zero? angle)))]
              [smoothing-index (get-smoothing-index font)]
-             [context (get-context cr smoothing-index font current-xform)])
+             [context (and (not (skia-cr? cr))
+                           (get-context cr smoothing-index font current-xform))])
         (when draw-mode
           (when (eq? text-mode 'solid)
             (unless rotate?
@@ -1559,8 +1576,8 @@
           (cairo_save cr)
           (cairo_translate cr x y)
           (cairo_rotate cr (- angle)))
-        (let ([desc (get-pango font)]
-              [attrs (send font get-pango-attrs)]
+        (let ([desc (if (skia-cr? cr) (send font get-font-desc) (get-pango font))]
+              [attrs (and (not (skia-cr? cr)) (send font get-pango-attrs))]
               [underlined? (send font get-underlined)]
               [force-hinting (case (font->hinting font)
                                [(aligned) round]
@@ -1571,6 +1588,22 @@
                                      (= (string-length s) (string-grapheme-count s)))
                                 #f
                                 combine-mode)])
+          (cond
+           [(skia-cr? cr)
+            ;; Skia context: text is drawn character by character, or shaped
+            ;; with HarfBuzz in combine mode
+            (let-values ([(w h d a)
+                          ((hash-ref (skia-text-procs) 'text)
+                           cr draw-mode s x y desc
+                           (dc-adjust-smoothing (send font get-smoothing))
+                           (font->hinting font)
+                           underlined?
+                           blank?
+                           combine-mode
+                           (send font get-feature-settings))])
+              (when rotate? (cairo_restore cr))
+              (values w h d a))]
+           [else
           ;; We have two ways to draw text:
           ;;  - If `combine-mode' (to enable kerning etc.), then we create a Pango layout
           ;;    and draw it. This is the slow but pretty way (but not used for editors,
@@ -1707,7 +1740,7 @@
               (let ([cache (if (or combine-mode
                                    (not effective-scale-font-cached?))
                                #f
-                               (get-size-cache desc))]
+                               (get-size-cache (send font get-font-key)))]
                     [layouts (let ([attr-layouts (or (let ([e (hash-ref (let ([t (vector-ref desc-layoutss smoothing-index)])
                                                                           (or t
                                                                               (let ([t (make-weak-hasheq)])
@@ -1892,7 +1925,7 @@
                                       (pango_cairo_show_layout_line cr line)
                                       (pango_cairo_layout_line_path cr line)))]))
                            (values (if blank? 0.0 (fl+ w lw)) (flmax h lh) (flmax d ld) (flmax a la)))))))
-                 (when rotate? (cairo_restore cr))))))))
+                 (when rotate? (cairo_restore cr)))))]))))
 
     (define/private (extract-only-run layout vec)
       (let* ([iter (pango_layout_get_iter layout)]
@@ -1959,6 +1992,10 @@
                                                     src dest-x dest-y src-x src-y src-w src-h msrc-x msrc-y
                                                     style color mask)
       (check-ok who)
+      (when (and mask (send mask is-gpu-bitmap?))
+        (raise-arguments-error (method-name 'dc<%> who)
+                               "a GPU bitmap cannot be used as a mask"
+                               "mask" mask))
       (let-values ([(src src-x src-y use-alpha)
                     (if (and (alpha . < . 1.0)
                              (send src is-color?)
@@ -2061,7 +2098,7 @@
                    (cairo_pattern_set_filter p CAIRO_FILTER_NEAREST)))]
               [stamp-pattern
                (lambda (src a-src-x a-src-y)
-                 (let ([p (cairo_pattern_create_for_surface (send src get-cairo-alpha-surface))]
+                 (let ([p (cairo_pattern_create_for_surface (send src get-draw-alpha-surface))]
                        [m (make-cairo_matrix_t 0.0 0.0 0.0 0.0 0.0 0.0)])
                    (cairo_matrix_init_translate m (- a-src-x a-dest-x) (- a-src-y a-dest-y))
                    (cairo_pattern_set_matrix p m)
@@ -2093,7 +2130,7 @@
            (let ([s (cairo_get_source cr)])
              (cairo_pattern_reference s)
              (cairo_set_source_surface cr 
-                                       (send src get-cairo-surface)
+                                       (send src get-draw-surface)
                                        (- a-dest-x a-src-x)
                                        (- a-dest-y a-src-y))
              (let ([sc (send src get-cairo-device-scale)])
@@ -2195,6 +2232,12 @@
        (with-unchanged-cr
         #f
         cr
+        (if (skia-cr? cr)
+            ((hash-ref (skia-text-procs) 'glyph-exists?)
+             (send font get-font-desc)
+             (dc-adjust-smoothing (send font get-smoothing))
+             (font->hinting font)
+             c)
         (let ([desc (get-pango font)]
               [attrs (send font get-pango-attrs)]
               [context (or (for/or ([c (in-vector contexts)])
@@ -2209,14 +2252,16 @@
                  (and substitute-fonts?
                       (install-alternate-face c layout font desc attrs context)
                       (zero? (pango_layout_get_unknown_glyphs_count layout))))
-             (g_object_unref layout)))))))
+             (g_object_unref layout))))))))
     
     (def/public (get-char-width)
       (or (with-unchanged-cr
            10.0
            cr
-           (get-font-metric cr pango_font_metrics_get_approximate_char_width
-                            (lambda (sw sh) sw)))
+           (if (skia-cr? cr)
+               (skia-font-metric 'char-width)
+               (get-font-metric cr pango_font_metrics_get_approximate_char_width
+                                (lambda (sw sh) sw))))
           (let-values ([(w h d a) (get-text-extent "X")])
             w)))
 
@@ -2224,12 +2269,20 @@
       (or (with-unchanged-cr
            12.0
            cr
-           (get-font-metric cr (lambda (m)
-                                 (+ (pango_font_metrics_get_ascent m)
-                                    (pango_font_metrics_get_descent m)))
-                            (lambda (sw sh) sh)))
+           (if (skia-cr? cr)
+               (skia-font-metric 'char-height)
+               (get-font-metric cr (lambda (m)
+                                     (+ (pango_font_metrics_get_ascent m)
+                                        (pango_font_metrics_get_descent m)))
+                                (lambda (sw sh) sh))))
           (let-values ([(w h d a) (get-text-extent "X")])
             h)))
+
+    (define/private (skia-font-metric which)
+      ((hash-ref (skia-text-procs) which)
+       (send font get-font-desc)
+       (dc-adjust-smoothing (send font get-smoothing))
+       (font->hinting font)))
 
     (define/private (get-font-metric cr sel s-sel)
       (let* ([desc (get-pango font)]

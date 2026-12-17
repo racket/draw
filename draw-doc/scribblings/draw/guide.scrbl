@@ -781,8 +781,14 @@ Different kinds of bitmaps can produce different results:
 
        Use @xmethod[canvas% make-bitmap] for similar purposes
        as @racket[make-screen-bitmap], particularly when the bitmap
-       will be drawn later to a known target canvas.}
+       will be drawn later to a known target canvas. For a canvas
+       that draws with the GPU (see the @racket['gpu] style for
+       @racket[canvas%]), the bitmap also draws with the GPU, so that
+       the bitmap's content matches drawing directly to the canvas.}
 
 ]
+
+Drawing can also differ depending on the graphics library that
+implements @racketmodname[racket/draw]; see @secref["skia-backend"].
 
 @close-eval[draw-eval]
